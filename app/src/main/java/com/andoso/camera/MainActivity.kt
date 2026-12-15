@@ -537,12 +537,16 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         panel.addView(Ui.choice(this, AstroSub.values().map { it.title }, settings.astroSub.ordinal) {
             settings.astroSub = AstroSub.values()[it]
             if (settings.astroSub == AstroSub.TIMELAPSE && settings.astroFrames < 30) settings.astroFrames = 120
-            if (settings.astroSub != AstroSub.TIMELAPSE && settings.astroFrames > AstroStacker.MAX_FRAMES) settings.astroFrames = 20
+            if (settings.astroSub == AstroSub.CEU && settings.astroFrames > AstroStacker.MAX_FRAMES) settings.astroFrames = 150
+            if (settings.astroSub == AstroSub.RASTRO && settings.astroFrames < 60) settings.astroFrames = 600
             buildPanel()
         })
         val pw = c.jpegSize().width / (if (settings.astroHalfRes) 2 else 1)
         val npf = c.npfSeconds(pw, engine.currentZoom())
-        panel.addView(info("Sem rastro até ~${"%.0f".format(npf)} s nesta lente (regra NPF) · limite do sensor: ${Fmt.shutter(c.maxExposureNs)}"))
+        val shortExp = c.maxExposureNs < 2_000_000_000L
+        panel.addView(info(if (shortExp)
+            "Este celular libera só ${Fmt.shutter(c.maxExposureNs)} por foto para apps. O Ando Só compensa juntando muitas fotos: use 150+ fotos e ISO alto."
+        else "Sem rastro até ~${"%.0f".format(npf)} s nesta lente (regra NPF) · limite do sensor: ${Fmt.shutter(c.maxExposureNs)}"))
 
         val all = Fmt.shutterList(c.minExposureNs, c.maxExposureNs)
         val shList = all.filter { it >= 250_000_000L }.ifEmpty { all.takeLast(6) }
@@ -552,8 +556,14 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         val isoList = Fmt.isoList(c.minIso, c.maxIso)
         panel.addView(Ui.slider(this, "ISO", isoList.size, isoList.indexOfFirst { it >= settings.astroIso }.coerceAtLeast(0),
             { p -> isoList[p].toString() }) { p -> settings.astroIso = isoList[p]; engine.refresh() })
-        val frameOpts = if (settings.astroSub == AstroSub.TIMELAPSE)
-            listOf(30, 60, 90, 120, 180, 240, 300, 450, 600, 900) else listOf(4, 6, 8, 10, 15, 20, 30, 40, 60, 90, 120)
+        val frameOpts = when {
+            settings.astroSub == AstroSub.TIMELAPSE -> listOf(30, 60, 90, 120, 180, 240, 300, 450, 600, 900, 1800)
+            settings.astroSub == AstroSub.RASTRO -> listOf(60, 120, 300, 600, 900, 1800, 2700, 3600)
+            shortExp -> listOf(30, 60, 90, 120, 150, 180, 240, 300, 450, 600)
+            else -> listOf(4, 6, 8, 10, 15, 20, 30, 40, 60, 90, 120)
+        }
+        if (settings.astroFrames > frameOpts.last()) settings.astroFrames = frameOpts.last()
+        if (shortExp && settings.astroSub == AstroSub.CEU && settings.astroFrames < 30) settings.astroFrames = 150
         panel.addView(Ui.slider(this, "Fotos", frameOpts.size, frameOpts.indexOfFirst { it >= settings.astroFrames }.coerceAtLeast(0),
             { p -> frameOpts[p].toString() }) { p -> settings.astroFrames = frameOpts[p]; updateAstroTotal() })
         val gapOpts = listOf(0f, 1f, 2f, 5f, 10f, 15f, 30f)
@@ -595,7 +605,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private val astroTotal by lazy { info("") }
 
     private fun updateAstroTotal() {
-        val per = settings.astroExposureNs / 1e9 + settings.astroGapSec
+        val per = settings.astroExposureNs / 1e9 + settings.astroGapSec + 0.3 // + tempo de gravar cada foto
         val total = (per * settings.astroFrames).toLong()
         val extra = if (settings.astroSub == AstroSub.TIMELAPSE)
             " → ${"%.1f".format(Locale.US, settings.astroFrames / 30f)} s de vídeo" else ""

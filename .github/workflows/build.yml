@@ -47,8 +47,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/release/app-release.apk AndoSoCamera.apk
-          gh release create "build-${{ github.run_number }}" AndoSoCamera.apk \
+          cp app/build/outputs/apk/padrao/release/app-padrao-release.apk AndoSoCamera.apk
+          cp app/build/outputs/apk/motorola/release/app-motorola-release.apk AndoSoCamera-M-motorola.apk
+          gh release create "build-${{ github.run_number }}" AndoSoCamera.apk AndoSoCamera-M-motorola.apk \
             --title "Ando Só Câmera · build ${{ github.run_number }}" \
-            --notes "APK gerado automaticamente. Baixe o AndoSoCamera.apk abaixo e instale no Edge 60 Pro." \
+            --notes "AndoSoCamera.apk = versão normal. AndoSoCamera-M-motorola.apk = versão M (pacote com.motorola.camera3, tenta liberar 0.6x e 3x de verdade). As duas podem ficar instaladas juntas." \
             --latest

@@ -159,8 +159,14 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
                 lenses += LensOption(fmtX(zr.lower), main.id, zr.lower, baseEq * zr.lower)
             }
             lenses += LensOption("1x", main.id, 1f, baseEq)
+            // Câmeras físicas separadas da traseira (aparecem para o pacote com.motorola.camera3)
+            val separateTele = back.any { it.id != main.id && it.equivFocal() / baseEq > 2f }
             if (zr != null && zr.upper >= 2.9f) {
-                lenses += LensOption("3x", main.id, 3f, baseEq * 3f)
+                // Sem câmera lógica nem tele separada, o 3x é só recorte digital da principal
+                if (!separateTele) {
+                    val digital = !main.logicalMulti
+                    lenses += LensOption(if (digital) "3x dig." else "3x", main.id, 3f, baseEq * 3f)
+                }
             }
             // Câmeras físicas separadas (quando a Motorola não junta tudo numa câmera lógica)
             for (c in back) {
@@ -168,7 +174,8 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
                 val ratio = c.equivFocal() / baseEq
                 if (ratio < 0.8f && lenses.none { it.zoomRatio < 0.95f }) {
                     lenses.add(0, LensOption(fmtX(ratio), c.id, 1f, c.equivFocal()))
-                } else if (ratio > 2f && lenses.none { it.zoomRatio > 2f || it.equivFocal > baseEq * 2f }) {
+                } else if (ratio > 2f && lenses.none { it.cameraId != main.id && it.equivFocal > baseEq * 2f }) {
+                    lenses.removeAll { it.label == "3x dig." }
                     lenses += LensOption(fmtX(ratio), c.id, 1f, c.equivFocal())
                 }
             }

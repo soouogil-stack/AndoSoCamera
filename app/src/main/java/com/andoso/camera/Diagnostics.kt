@@ -18,7 +18,7 @@ object Diagnostics {
         val sb = StringBuilder()
         val pkg = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0) } catch (_: Exception) { null }
         sb.append("=== ANDO SÓ CÂMERA · RELATÓRIO ===\n")
-        sb.append("Versão do app: ${pkg?.versionName} (${pkg?.longVersionCode})\n")
+        sb.append("Versão do app: ${pkg?.versionName} (${pkg?.longVersionCode}) · pacote ${ctx.packageName}\n")
         sb.append("Aparelho: ${Build.MANUFACTURER} ${Build.MODEL} (${Build.DEVICE}) · placa ${Build.BOARD} · SoC ${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "?"}\n")
         sb.append("Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT}) · build ${Build.DISPLAY}\n")
         val am = ctx.getSystemService(ActivityManager::class.java)
@@ -65,6 +65,12 @@ object Diagnostics {
             append("\n[Câmera ${c.id}] $facing\n")
             append(c.summary()).append('\n')
             append("Físicas: ${ch.physicalCameraIds.joinToString().ifEmpty { "-" }} · lógica: ${c.logicalMulti} · manual: ${c.manualSensor}\n")
+            val capNames = (ch.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)).joinToString { capName(it) }
+            append("Capacidades: $capNames\n")
+            append("Duração máx. de quadro: ${(ch.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: 0L) / 1_000_000} ms\n")
+            val maxRes = if (Build.VERSION.SDK_INT >= 31) ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION) else null
+            if (maxRes != null) append("Resolução máxima (modo 50 MP): JPEG ${maxRes.getOutputSizes(ImageFormat.JPEG)?.take(3)?.joinToString { "${it.width}x${it.height}" }} · RAW ${maxRes.getOutputSizes(ImageFormat.RAW_SENSOR)?.take(2)?.joinToString { "${it.width}x${it.height}" }}\n")
+            if (Build.VERSION.SDK_INT >= 31) ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE_MAXIMUM_RESOLUTION)?.let { append("Sensor completo: ${it.width}x${it.height}\n") }
             append("Exposição: ${Fmt.shutter(c.minExposureNs)} até ${Fmt.shutter(c.maxExposureNs)} (faixa bruta ${c.exposureRange})\n")
             append("Abertura f/${c.apertures.joinToString()} · focal ${c.focalLengths.joinToString()} mm · sensor ${c.physicalSize} · pixels ${c.pixelArray}\n")
             append("Foco mín.: ${c.minFocusDiopters} dioptrias · AF: ${c.afModes.joinToString()}\n")
@@ -78,6 +84,31 @@ object Diagnostics {
             val pw = c.jpegSize().width
             append("NPF (estrelas pontuais): ${"%.1f".format(Locale.US, c.npfSeconds(pw))} s nesta resolução\n")
         }
+    }
+
+    private fun capName(c: Int): String = when (c) {
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE -> "básica"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR -> "sensor manual"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING -> "pós manual"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_RAW -> "RAW"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_PRIVATE_REPROCESSING -> "reproc. privado"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_READ_SENSOR_SETTINGS -> "ler ajustes"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_BURST_CAPTURE -> "rajada"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_YUV_REPROCESSING -> "reproc. YUV"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT -> "profundidade"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_CONSTRAINED_HIGH_SPEED_VIDEO -> "câmera lenta"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MOTION_TRACKING -> "rastreio"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_LOGICAL_MULTI_CAMERA -> "MULTI-CÂMERA LÓGICA"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MONOCHROME -> "mono"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_SECURE_IMAGE_DATA -> "seguro"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_SYSTEM_CAMERA -> "câmera do sistema"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_OFFLINE_PROCESSING -> "offline"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR -> "ULTRA RESOLUÇÃO (50 MP)"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_REMOSAIC_REPROCESSING -> "remosaic"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_DYNAMIC_RANGE_TEN_BIT -> "10 BITS/HDR"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_STREAM_USE_CASE -> "casos de uso"
+        CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_COLOR_SPACE_PROFILES -> "perfis de cor"
+        else -> "cap$c"
     }
 
     /** Teste: pede a exposição máxima e mede quanto tempo o sensor levou de verdade. */
@@ -98,7 +129,11 @@ object Diagnostics {
             onFrame = { _, bytes ->
                 val took = SystemClock.elapsedRealtime() - t0
                 val msg = "Exposição longa: pedi ${Fmt.shutter(askNs)} a ISO $iso; a foto levou ${"%.1f".format(Locale.US, took / 1000.0)} s " +
-                    "(${bytes.size / 1024} KB). " + if (took >= askNs / 1_000_000 * 0.8) "OK: o sensor respeita a exposição longa." else "ATENÇÃO: o tempo real foi menor — a Motorola pode estar limitando."
+                    "(${bytes.size / 1024} KB). " + when {
+                        askNs < 1_000_000_000L -> "LIMITE: este app só pode expor até ${Fmt.shutter(askNs)} por foto (a Motorola trava). O Astro compensa juntando muitas fotos."
+                        took >= askNs / 1_000_000 * 0.8 -> "OK: o sensor respeita a exposição longa."
+                        else -> "ATENÇÃO: o tempo real foi menor — a Motorola pode estar limitando."
+                    }
                 AppLog.i("teste", msg)
                 done(msg)
             },

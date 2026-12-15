@@ -7,6 +7,7 @@ import android.media.ExifInterface
 import android.net.Uri
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.max
 
 /** O que a interface mostra durante um trabalho longo. */
@@ -39,7 +40,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
 
     fun astro(ui: JobUi) {
         val sub = s.astroSub
-        val n = if (sub == AstroSub.TIMELAPSE) s.astroFrames else s.astroFrames.coerceAtMost(AstroStacker.MAX_FRAMES)
+        val n = if (sub == AstroSub.CEU) s.astroFrames.coerceAtMost(AstroStacker.MAX_FRAMES) else s.astroFrames
         val gap = (s.astroGapSec * 1000).toLong()
         val sample = if (s.astroHalfRes) 2 else 1
         val dir = Storage.sessionDir(ctx, "astro")
@@ -53,14 +54,16 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
         var stacker: AstroStacker? = null
         var trail: TrailStacker? = null
         val t0 = System.currentTimeMillis()
+        val pending = AtomicInteger(0)
 
         engine.captureSequence(
             count = n, gapMs = gap,
             makeRequest = { engine.stillRequest(withRaw = withRaw) },
             onFrame = { idx, bytes ->
                 ui.progress("Foto ${idx + 1} de $n…")
+                pending.incrementAndGet()
                 engine.proc.execute {
-                    guard(ui) {
+                    try { guard(ui) {
                         File(dir, "f%04d.jpg".format(Locale.US, idx)).writeBytes(bytes)
                         if (idx == 0) {
                             exif = Storage.exifOrientationOf(bytes)
@@ -86,9 +89,10 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                                 ui.progress("Céu em vídeo: quadro ${idx + 1} de $n")
                             }
                         }
-                    }
+                    } } finally { pending.decrementAndGet() }
                 }
             },
+            waitWhile = { pending.get() >= 2 },
             onFinish = { completed, cancelled ->
                 engine.proc.execute {
                     guard(ui) {

@@ -24,8 +24,8 @@ class AstroStacker(
     var rejected = 0; private set
     var lastInfo = ""; private set
 
-    private var acc: ShortArray? = null   // soma por canal (até 120 quadros × 255 cabe em Short)
-    private var cnt: ByteArray? = null    // quantos quadros contribuíram em cada pixel
+    private var acc: IntArray? = null     // soma por canal
+    private var cnt: ShortArray? = null   // quantos quadros contribuíram em cada pixel (até 600)
     private var px: IntArray? = null
     private var sky: SkyRegion? = null
     private var ref: List<Star>? = null
@@ -36,7 +36,7 @@ class AstroStacker(
         val bmp = ImageOps.decode(jpeg, sample) ?: run { rejected++; return false }
         if (acc == null) {
             w = bmp.width; h = bmp.height
-            acc = ShortArray(w * h * 3); cnt = ByteArray(w * h); px = IntArray(w * h)
+            acc = IntArray(w * h * 3); cnt = ShortArray(w * h); px = IntArray(w * h)
             sky = SkyRegion(w, h, exifOrientation, horizon)
         }
         if (bmp.width != w || bmp.height != h) { bmp.recycle(); rejected++; return false }
@@ -103,7 +103,7 @@ class AstroStacker(
                     rr = ImageOps.r(v); gg = ImageOps.g(v); bb = ImageOps.b(v)
                 }
                 val k = i * 3
-                val cn = n[i].toInt() and 0xFF
+                val cn = n[i].toInt()
                 if (reject && cn >= 2) {
                     // rejeição de satélite/avião: muito mais claro que a média até agora
                     val mr = a[k] / cn; val mg = a[k + 1] / cn; val mb = a[k + 2] / cn
@@ -111,10 +111,10 @@ class AstroStacker(
                     val l = (rr * 77 + gg * 150 + bb * 29) shr 8
                     if (l - ml > 50) { rr = mr; gg = mg; bb = mb }
                 }
-                a[k] = (a[k] + rr).toShort()
-                a[k + 1] = (a[k + 1] + gg).toShort()
-                a[k + 2] = (a[k + 2] + bb).toShort()
-                n[i] = (cn + 1).toByte()
+                a[k] += rr
+                a[k + 1] += gg
+                a[k + 2] += bb
+                n[i] = (cn + 1).toShort()
             }
         }
     }
@@ -129,7 +129,7 @@ class AstroStacker(
         var lo = 255; var hi = 0
         for (y in 0 until sh) for (x in 0 until sw) {
             val i = (y * step) * w + x * step
-            val cn = n[i].toInt() and 0xFF
+            val cn = n[i].toInt()
             if (cn == 0) continue
             val k = i * 3
             val c = ImageOps.rgb(a[k] / cn, a[k + 1] / cn, a[k + 2] / cn)
@@ -152,7 +152,7 @@ class AstroStacker(
         val n = cnt!!
         val out = px!!
         for (i in 0 until w * h) {
-            val cn = n[i].toInt() and 0xFF
+            val cn = n[i].toInt()
             if (cn == 0) { out[i] = 0xFF000000.toInt(); continue }
             val k = i * 3
             out[i] = ImageOps.rgb(a[k] / cn, a[k + 1] / cn, a[k + 2] / cn)
@@ -163,7 +163,7 @@ class AstroStacker(
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    companion object { const val MAX_FRAMES = 120 }
+    companion object { const val MAX_FRAMES = 600 }
 }
 
 /** Rastro de estrelas: guarda o pixel mais claro de cada foto (modo "clarear"). */

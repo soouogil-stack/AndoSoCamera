@@ -634,7 +634,8 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
         makeRequest: (Int) -> CaptureRequest?,
         onFrame: (Int, ByteArray) -> Unit,
         onFinish: (completed: Int, cancelled: Boolean) -> Unit,
-        rawEach: ((Int, Image, TotalCaptureResult) -> Unit)? = null
+        rawEach: ((Int, Image, TotalCaptureResult) -> Unit)? = null,
+        waitWhile: (() -> Boolean)? = null
     ) {
         camHandler.post {
             val s = session
@@ -655,7 +656,15 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
                 jpegSink = { bytes, _ ->
                     jpegSink = null
                     onFrame(idx, bytes)
-                    camHandler.post { i++; camHandler.postDelayed({ next() }, gapMs) }
+                    camHandler.post {
+                        i++
+                        // espera o processamento alcançar (evita encher a memória com fotos na fila)
+                        fun go() {
+                            if (!cancelRequested && waitWhile?.invoke() == true) camHandler.postDelayed({ go() }, 150)
+                            else next()
+                        }
+                        camHandler.postDelayed({ go() }, gapMs)
+                    }
                 }
                 if (rawEach != null) rawSink = { img, res -> rawEach(idx, img, res) }
                 val req = makeRequest(idx)

@@ -11,8 +11,24 @@ android {
         applicationId = "com.andoso.camera"
         minSdk = 30
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0-etapa1"
+        versionCode = 3
+        versionName = "1.1-etapa1"
+    }
+
+    // Duas versões: a normal e a "Motorola", que usa o nome de pacote com.motorola.camera3.
+    // No Edge 60 Pro a câmera da Motorola é a com.motorola.camera5, e o sistema só mostra
+    // a ultrawide e a teleobjetiva para o pacote camera3. As duas versões podem ficar instaladas juntas.
+    flavorDimensions += "pacote"
+    productFlavors {
+        create("padrao") {
+            dimension = "pacote"
+            resValue("string", "app_name", "Ando Só Câmera")
+        }
+        create("motorola") {
+            dimension = "pacote"
+            applicationId = "com.motorola.camera3"
+            resValue("string", "app_name", "Ando Só Câmera M")
+        }
     }
 
     buildTypes {

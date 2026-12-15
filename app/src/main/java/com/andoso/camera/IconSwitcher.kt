@@ -40,5 +40,5 @@ object IconSwitcher {
     }
 
     private fun component(ctx: Context, icon: AppIcon) =
-        ComponentName(ctx.packageName, ctx.packageName + icon.alias)
+        ComponentName(ctx.packageName, MainActivity::class.java.`package`!!.name + icon.alias)
 }
