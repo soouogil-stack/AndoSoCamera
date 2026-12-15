@@ -1,0 +1,252 @@
+package com.andoso.camera
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.hardware.camera2.DngCreator
+import android.media.ExifInterface
+import android.net.Uri
+import java.io.File
+import java.util.Locale
+import kotlin.math.max
+
+/** O que a interface mostra durante um trabalho longo. */
+interface JobUi {
+    fun progress(text: String)
+    fun preview(bmp: Bitmap?)
+    fun done(uri: Uri?, message: String)
+}
+
+/** Trabalhos de várias fotos: céu, rastro, céu em vídeo, dark frames, Lua e HDR. */
+class Jobs(private val ctx: Context, private val engine: CameraEngine) {
+    private val s get() = engine.settings
+
+    private fun guard(ui: JobUi, block: () -> Unit) {
+        try { block() } catch (e: OutOfMemoryError) {
+            AppLog.e("job", "memória insuficiente", null)
+            ui.done(null, "Memória insuficiente. Ative \"meia resolução\" no Astro e tente de novo.")
+        } catch (e: Exception) {
+            AppLog.e("job", "falha no processamento", e)
+            ui.done(null, "Erro no processamento: ${e.message}")
+        }
+    }
+
+    private fun decodedSize(sample: Int): Pair<Int, Int> {
+        val j = engine.caps?.jpegSize() ?: return Pair(0, 0)
+        return Pair(j.width / sample, j.height / sample)
+    }
+
+    // ------------------------------------------------------------------ ASTRO
+
+    fun astro(ui: JobUi) {
+        val sub = s.astroSub
+        val n = if (sub == AstroSub.TIMELAPSE) s.astroFrames else s.astroFrames.coerceAtMost(AstroStacker.MAX_FRAMES)
+        val gap = (s.astroGapSec * 1000).toLong()
+        val sample = if (s.astroHalfRes) 2 else 1
+        val dir = Storage.sessionDir(ctx, "astro")
+        val name = "ANDOSO_ASTRO_${Storage.stamp()}"
+        val (dw, dh) = decodedSize(sample)
+        val dark = DarkFrame.load(File(Storage.darkDir(ctx), DarkFrame.key(s.astroExposureNs, s.astroIso, dw, dh)))
+        val withRaw = engine.hasRawStream() && s.astroSaveDng
+        AppLog.i("astro", "início: ${sub.title} · $n × ${Fmt.shutter(s.astroExposureNs)} · ISO ${s.astroIso} · " +
+            "intervalo ${s.astroGapSec}s · dark ${if (dark != null) "sim" else "não"} · lente ${engine.lensKey()}")
+        var exif = ExifInterface.ORIENTATION_NORMAL
+        var stacker: AstroStacker? = null
+        var trail: TrailStacker? = null
+        val t0 = System.currentTimeMillis()
+
+        engine.captureSequence(
+            count = n, gapMs = gap,
+            makeRequest = { engine.stillRequest(withRaw = withRaw) },
+            onFrame = { idx, bytes ->
+                ui.progress("Foto ${idx + 1} de $n…")
+                engine.proc.execute {
+                    guard(ui) {
+                        File(dir, "f%04d.jpg".format(Locale.US, idx)).writeBytes(bytes)
+                        if (idx == 0) {
+                            exif = Storage.exifOrientationOf(bytes)
+                            when (sub) {
+                                AstroSub.CEU -> stacker = AstroStacker(exif, s.astroHorizon, dark, sample)
+                                AstroSub.RASTRO -> trail = TrailStacker(dark, sample)
+                                AstroSub.TIMELAPSE -> {}
+                            }
+                        }
+                        when (sub) {
+                            AstroSub.CEU -> stacker?.let { st ->
+                                st.add(bytes)
+                                ui.preview(st.preview())
+                                ui.progress("Empilhadas ${st.added} · rejeitadas ${st.rejected} · ${st.lastInfo}")
+                            }
+                            AstroSub.RASTRO -> trail?.let { tr ->
+                                tr.add(bytes)
+                                if (idx % 3 == 0) ui.preview(tr.preview())
+                                ui.progress("Rastro: ${tr.added} fotos (${Fmt.seconds((System.currentTimeMillis() - t0) / 1000)})")
+                            }
+                            AstroSub.TIMELAPSE -> {
+                                if (idx % 5 == 0) ImageOps.decode(bytes, 8)?.let { ui.preview(Finishing.thumb(it)) }
+                                ui.progress("Céu em vídeo: quadro ${idx + 1} de $n")
+                            }
+                        }
+                    }
+                }
+            },
+            onFinish = { completed, cancelled ->
+                engine.proc.execute {
+                    guard(ui) {
+                        if (completed == 0) { ui.done(null, "Nenhuma foto feita."); return@guard }
+                        val suffix = if (cancelled) " (interrompido em $completed)" else ""
+                        when (sub) {
+                            AstroSub.CEU -> {
+                                ui.progress("Finalizando: removendo poluição luminosa e realçando…")
+                                val st = stacker ?: return@guard ui.done(null, "Nada para empilhar")
+                                val bmp = st.result(s.astroLightPollution, s.astroStretch)
+                                    ?: return@guard ui.done(null, "Falha ao montar a imagem")
+                                val uri = Storage.saveBitmap(ctx, bmp, name, exif)
+                                ui.preview(Finishing.thumb(bmp)); bmp.recycle()
+                                AppLog.i("astro", "céu pronto: ${st.added} empilhadas, ${st.rejected} rejeitadas, ${(System.currentTimeMillis() - t0) / 1000}s")
+                                ui.done(uri, "Céu salvo: ${st.added} fotos empilhadas$suffix")
+                            }
+                            AstroSub.RASTRO -> {
+                                val tr = trail ?: return@guard ui.done(null, "Nada para juntar")
+                                val bmp = tr.result() ?: return@guard ui.done(null, "Falha no rastro")
+                                val uri = Storage.saveBitmap(ctx, bmp, name + "_RASTRO", exif)
+                                ui.preview(Finishing.thumb(bmp)); bmp.recycle()
+                                ui.done(uri, "Rastro de estrelas salvo ($completed fotos)$suffix")
+                            }
+                            AstroSub.TIMELAPSE -> {
+                                val files = dir.listFiles { f -> f.name.endsWith(".jpg") }?.sortedBy { it.name } ?: emptyList()
+                                val uri = FrameVideoEncoder.encode(ctx, files, name + "_CEU", 30, s.astroTrailTail) { i, tot ->
+                                    ui.progress("Montando o vídeo: $i/$tot")
+                                }
+                                ui.done(uri, if (uri != null) "Céu em vídeo salvo (${files.size} quadros)$suffix" else "Falha ao montar o vídeo")
+                            }
+                        }
+                    }
+                }
+            },
+            rawEach = if (withRaw) { idx: Int, img: android.media.Image, res: android.hardware.camera2.TotalCaptureResult ->
+                try {
+                    val dng = DngCreator(engine.caps!!.ch, res)
+                    dng.setOrientation(exif)
+                    Storage.saveDng(ctx, "${name}_f%04d".format(Locale.US, idx)) { out -> dng.writeImage(out, img) }
+                    dng.close()
+                } catch (e: Exception) { AppLog.e("astro", "DNG", e) }
+            } else null
+        )
+    }
+
+    /** Dark frames: cubra a lente; usa a mesma exposição e ISO do Astro. */
+    fun darks(ui: JobUi, count: Int = 10) {
+        val sample = if (s.astroHalfRes) 2 else 1
+        val builder = DarkFrame.Builder()
+        AppLog.i("dark", "gravando $count darks · ${Fmt.shutter(s.astroExposureNs)} · ISO ${s.astroIso}")
+        engine.captureSequence(
+            count = count, gapMs = 0,
+            makeRequest = { engine.stillRequest() },
+            onFrame = { idx, bytes ->
+                ui.progress("Dark frame ${idx + 1} de $count (mantenha a lente tampada)")
+                engine.proc.execute { guard(ui) { builder.add(bytes, sample) } }
+            },
+            onFinish = { completed, _ ->
+                engine.proc.execute {
+                    guard(ui) {
+                        val d = builder.build()
+                        if (d == null || completed == 0) { ui.done(null, "Dark frames não gravados"); return@guard }
+                        d.save(File(Storage.darkDir(ctx), DarkFrame.key(s.astroExposureNs, s.astroIso, d.w, d.h)))
+                        ui.done(null, "Dark frames prontos ($completed). Pode destampar a lente.")
+                    }
+                }
+            }
+        )
+    }
+
+    // ------------------------------------------------------------------ LUA
+
+    fun moon(ui: JobUi) {
+        val n = s.moonFrames
+        val dir = Storage.sessionDir(ctx, "lua")
+        val name = "ANDOSO_LUA_${Storage.stamp()}"
+        val lucky = LuckyMoon()
+        var exif = ExifInterface.ORIENTATION_NORMAL
+        AppLog.i("lua", "início: $n fotos · ${Fmt.shutter(s.moonExposureNs)} · ISO ${s.moonIso} · zoom ${s.moonZoom}x")
+        engine.captureSequence(
+            count = n, gapMs = 0,
+            makeRequest = { engine.stillRequest() },
+            onFrame = { idx, bytes ->
+                engine.proc.execute {
+                    guard(ui) {
+                        if (idx == 0) exif = Storage.exifOrientationOf(bytes)
+                        val f = File(dir, "l%03d.jpg".format(Locale.US, idx))
+                        f.writeBytes(bytes)
+                        val fr = lucky.analyze(f)
+                        ui.progress("Lua: foto ${idx + 1}/$n · " + (fr?.let { "nitidez ${"%.0f".format(it.score)}" } ?: "Lua não encontrada no quadro"))
+                    }
+                }
+            },
+            onFinish = { completed, _ ->
+                engine.proc.execute {
+                    guard(ui) {
+                        if (lucky.frames.isEmpty()) {
+                            ui.done(null, "Não achei a Lua nas fotos. Centralize e diminua o brilho (ISO/obturador).")
+                            return@guard
+                        }
+                        // salva também a melhor foto inteira
+                        val best = lucky.frames.maxByOrNull { it.score }!!
+                        Storage.saveJpeg(ctx, best.file.readBytes(), name + "_MELHOR")
+                        val bmp = lucky.stack(s.moonKeepPct) { ui.progress(it) }
+                            ?: return@guard ui.done(null, "Falha ao juntar a Lua")
+                        val uri = Storage.saveBitmap(ctx, bmp, name, exif)
+                        ui.preview(Finishing.thumb(bmp)); bmp.recycle()
+                        dir.deleteRecursively()
+                        ui.done(uri, "Lua salva: melhores ${s.moonKeepPct}% de $completed fotos")
+                    }
+                }
+            }
+        )
+    }
+
+    // ------------------------------------------------------------------ HDR
+
+    fun hdr(ui: JobUi) {
+        val c = engine.caps ?: return
+        val (e, iso) = engine.meteredExposure()
+        val mult = doubleArrayOf(0.25, 1.0, 4.0)
+        val shots = arrayOfNulls<ByteArray>(3)
+        val name = "ANDOSO_HDR_${Storage.stamp()}"
+        AppLog.i("hdr", "base ${Fmt.shutter(e)} ISO $iso")
+        engine.captureSequence(
+            count = 3, gapMs = 0,
+            makeRequest = { i ->
+                var ee = (e * mult[i]).toLong()
+                var ii = iso
+                if (ee > c.maxExposureNs) {
+                    ii = (iso * ee.toDouble() / c.maxExposureNs).toInt().coerceAtMost(c.maxIso)
+                    ee = c.maxExposureNs
+                }
+                ee = max(ee, c.minExposureNs)
+                engine.stillRequest(ee, ii)
+            },
+            onFrame = { i, bytes ->
+                shots[i] = bytes
+                ui.progress("HDR: foto ${i + 1} de 3")
+            },
+            onFinish = { completed, _ ->
+                engine.proc.execute {
+                    guard(ui) {
+                        val list = shots.filterNotNull()
+                        if (list.size < 3 || completed < 3) {
+                            list.getOrNull(1)?.let { Storage.saveJpeg(ctx, it, name) }
+                            ui.done(null, "HDR incompleto; salvei a foto normal.")
+                            return@guard
+                        }
+                        ui.progress("Juntando as 3 exposições…")
+                        val exif = Storage.exifOrientationOf(list[1])
+                        val bmp = HdrFusion.fuse(list) ?: return@guard ui.done(null, "Falha no HDR")
+                        val uri = Storage.saveBitmap(ctx, bmp, name, exif)
+                        bmp.recycle()
+                        ui.done(uri, "Paisagem HDR salva")
+                    }
+                }
+            }
+        )
+    }
+}

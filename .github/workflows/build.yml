@@ -1,0 +1,55 @@
+name: Compilar APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Compilar
+        id: build
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew --no-daemon assembleRelease 2>&1 | tee build.log
+
+      - name: Publicar registro da compilação (branch build-log)
+        if: always()
+        run: |
+          mkdir -p /tmp/log
+          cp build.log /tmp/log/build.log 2>/dev/null || echo "sem registro" > /tmp/log/build.log
+          echo "${{ steps.build.outcome }} ${{ github.sha }} build ${{ github.run_number }}" > /tmp/log/status.txt
+          cd /tmp/log
+          git init -q
+          git checkout -q -b build-log
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add .
+          git commit -qm "registro do build ${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" build-log
+
+      - name: Publicar APK em Releases
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk AndoSoCamera.apk
+          gh release create "build-${{ github.run_number }}" AndoSoCamera.apk \
+            --title "Ando Só Câmera · build ${{ github.run_number }}" \
+            --notes "APK gerado automaticamente. Baixe o AndoSoCamera.apk abaixo e instale no Edge 60 Pro." \
+            --latest
