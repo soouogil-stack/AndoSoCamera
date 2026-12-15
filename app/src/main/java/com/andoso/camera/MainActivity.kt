@@ -233,13 +233,15 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         val redBtn = Ui.toggle(this, "Noite", settings.redMode) { setRedMode(it) }
         val setBtn = Ui.chip(this, "Ajustes") { showSettings() }
         val diaryBtn = Ui.chip(this, "Diário") { openDiary() }
-        statusText.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val skyBtn = Ui.chip(this, "Céu") { if (!engine.recording && !engine.busy) startActivity(Intent(this, CeuActivity::class.java)) }
+        statusText.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         liveText = Ui.text(this, "", 12f, Ui.ACCENT)
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0x66000000)
             setPadding(dp(10), dp(4), dp(10), dp(4))
-            addView(Ui.row(this@MainActivity, statusText, gridBtn, redBtn, diaryBtn, setBtn))
+            addView(Ui.row(this@MainActivity, gridBtn, redBtn, skyBtn, diaryBtn, setBtn).apply { gravity = Gravity.END })
+            addView(statusText)
             addView(liveText)
         }
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -566,6 +568,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             if (settings.astroSub == AstroSub.RASTRO && settings.astroFrames < 60) settings.astroFrames = 600
             buildPanel()
         })
+        SkyForecast.tonightSummary(this)?.let { panel.addView(info(it)) }
         if (settings.astroSub == AstroSub.METEOROS) { buildMeteors(c); return }
         val pw = c.jpegSize().width / (if (settings.astroHalfRes) 2 else 1)
         val npf = c.npfSeconds(pw, engine.currentZoom())
@@ -950,17 +953,18 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     // ------------------------------------------------------------------ ajustes e diagnóstico
 
     private fun showSettings() {
-        val items = arrayOf("Diário do Peregrino", "Ícone do app", "Diagnóstico e relatório", "Informações da câmera", "Instagram @a.n.d.o_so", "Sobre")
+        val items = arrayOf("Diário do Peregrino", "Céu de hoje (previsão)", "Ícone do app", "Diagnóstico e relatório", "Informações da câmera", "Instagram @a.n.d.o_so", "Sobre")
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Ajustes")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> openDiary()
-                    1 -> chooseIcon()
-                    2 -> showDiagnostics()
-                    3 -> showCameraInfo()
-                    4 -> openInstagram()
-                    5 -> showAbout()
+                    1 -> startActivity(Intent(this, CeuActivity::class.java))
+                    2 -> chooseIcon()
+                    3 -> showDiagnostics()
+                    4 -> showCameraInfo()
+                    5 -> openInstagram()
+                    6 -> showAbout()
                 }
             }.show()
     }

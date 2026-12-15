@@ -49,6 +49,12 @@
             android:screenOrientation="portrait"
             android:label="Diário do Peregrino" />
 
+        <activity
+            android:name=".CeuActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:label="Céu de hoje" />
+
         <service
             android:name=".TrackService"
             android:exported="false"
