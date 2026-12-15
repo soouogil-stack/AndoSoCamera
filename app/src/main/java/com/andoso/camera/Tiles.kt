@@ -21,13 +21,28 @@ import java.util.concurrent.atomic.AtomicInteger
 object Tiles {
     enum class Source(val dir: String, val ext: String, val maxZoom: Int) {
         DEM("relevo", "png", 15),
-        SAT("satelite", "jpg", 14);
+        SAT("satelite", "jpg", 14),
+        MAPBOX("mapbox", "jpg", 17);
 
-        fun url(z: Int, x: Int, y: Int): String = when (this) {
+        fun url(z: Int, x: Int, y: Int, token: String): String = when (this) {
             DEM -> "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"
             SAT -> "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/$z/$y/$x.jpg"
+            MAPBOX -> "https://api.mapbox.com/v4/mapbox.satellite/$z/$x/$y@2x.jpg90?access_token=$token"
         }
     }
+
+    const val CREDIT_MAPBOX = "© Mapbox © Maxar"
+
+    /** Chave pública do Mapbox (pk.…), guardada só neste celular. */
+    fun mapboxToken(ctx: Context): String =
+        ctx.getSharedPreferences("ando", Context.MODE_PRIVATE).getString("mapbox_token", "") ?: ""
+
+    fun setMapboxToken(ctx: Context, t: String) =
+        ctx.getSharedPreferences("ando", Context.MODE_PRIVATE).edit().putString("mapbox_token", t.trim()).apply()
+
+    fun hasMapbox(ctx: Context) = mapboxToken(ctx).startsWith("pk.")
+
+    @Volatile var lastHttpCode = 0
 
     const val CREDIT_DEM = "Relevo: Terrain Tiles (Mapzen/AWS) · SRTM e GMTED2010 (USGS)"
     const val CREDIT_SAT = "Satélite: Sentinel-2 cloudless 2024 · s2maps.eu · EOX IT Services GmbH (dados Copernicus Sentinel 2024 modificados)"
@@ -50,10 +65,17 @@ object Tiles {
         f.parentFile?.mkdirs()
         var conn: HttpURLConnection? = null
         return try {
-            conn = URL(s.url(z, x, y)).openConnection() as HttpURLConnection
+            val token = if (s == Source.MAPBOX) mapboxToken(ctx) else ""
+            if (s == Source.MAPBOX && token.isEmpty()) return false
+            conn = URL(s.url(z, x, y, token)).openConnection() as HttpURLConnection
             conn.connectTimeout = 15_000; conn.readTimeout = 20_000
             conn.setRequestProperty("User-Agent", UA)
-            if (conn.responseCode != 200) { AppLog.i("mapa", "${s.dir} $z/$x/$y → HTTP ${conn.responseCode}"); return false }
+            lastHttpCode = conn.responseCode
+            if (conn.responseCode != 200) {
+                // a chave nunca vai para o registro
+                AppLog.i("mapa", "${s.dir} $z/$x/$y → HTTP ${conn.responseCode}" + if (conn.responseCode == 401) " (chave do Mapbox inválida)" else "")
+                return false
+            }
             val tmp = File(f.path + ".tmp")
             conn.inputStream.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
             tmp.renameTo(f)
@@ -120,10 +142,33 @@ object Tiles {
         }
         val (nd, bd) = count(File(root(ctx), Source.DEM.dir))
         val (ns, bs) = count(File(root(ctx), Source.SAT.dir))
-        return "Mapa guardado: relevo $nd tiles, satélite $ns tiles (${(bd + bs) / 1_000_000} MB)"
+        val (nm, bm) = count(File(root(ctx), Source.MAPBOX.dir))
+        return "Mapa guardado: relevo $nd tiles, satélite $ns tiles, satélite HD $nm tiles (${(bd + bs + bm) / 1_000_000} MB)"
     }
 
     fun clear(ctx: Context) { root(ctx).deleteRecursively() }
+
+    /** Testa a chave do Mapbox baixando um pedaço do satélite HD perto do ponto. */
+    fun testMapbox(ctx: Context, lat: Double, lon: Double): String {
+        if (!hasMapbox(ctx)) return "Nenhuma chave do Mapbox no app (ela começa com pk.)."
+        if (!online(ctx)) return "Sem internet agora."
+        val z = 16; val x = Geo.tileX(lon, z); val y = Geo.tileY(lat, z)
+        val f = file(ctx, Source.MAPBOX, z, x, y)
+        if (f.exists()) f.delete()
+        val t0 = System.currentTimeMillis()
+        val ok = fetch(ctx, Source.MAPBOX, z, x, y)
+        val ms = System.currentTimeMillis() - t0
+        val b = if (ok) decode(ctx, Source.MAPBOX, z, x, y) else null
+        val r = if (ok && b != null) "Chave OK: satélite HD baixado em $ms ms (${f.length() / 1024} KB, ${b.width}x${b.height} px)."
+        else when (lastHttpCode) {
+            401 -> "A chave foi recusada (HTTP 401). Confira se copiou o token inteiro, começando com pk."
+            403 -> "O Mapbox recusou o acesso (HTTP 403). A chave pode ter restrição de URL ou de app."
+            else -> "Falhou (HTTP $lastHttpCode)."
+        }
+        b?.recycle()
+        AppLog.i("mapa", "teste Mapbox: " + r)
+        return r
+    }
 
     /** Teste do diagnóstico: baixa um tile de cada tipo e mede o tempo. */
     fun selfTest(ctx: Context, lat: Double, lon: Double): String = buildString {

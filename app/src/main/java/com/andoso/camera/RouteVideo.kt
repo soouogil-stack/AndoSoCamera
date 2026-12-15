@@ -202,7 +202,7 @@ object RouteVideo {
         // margem: 45% do tamanho ou 2,5 km, o que for maior
         val latC = (south + north) / 2
         val hM = Geo.dist(south, west, north, west); val wM = Geo.dist(latC, west, latC, east)
-        val marginM = max(2500.0, max(hM, wM) * 0.45)
+        val marginM = max(6000.0, max(hM, wM) * 0.45)   // folga para ver o horizonte
         val dLat = Math.toDegrees(marginM / 6_371_000.0); val dLon = Math.toDegrees(marginM / (6_371_000.0 * cos(Math.toRadians(latC))))
         south -= dLat; north += dLat; west -= dLon; east += dLon
 
@@ -219,6 +219,18 @@ object RouteVideo {
         AppLog.i("video", "${day.title}: ${track.size} pontos → ${plan.n} amostras · ${Geo.km(plan.total.toDouble())} km na rota · " +
             "mídias ${all.size} · relevo ${if (scene.hasDem) "sim" else "NÃO"} · ↑${plan.ascentTotal.toInt()} m")
 
+        // satélite HD perto da câmera (Mapbox)
+        var detail: DetailMap? = null
+        if (o.style == MapStyle.SATELITE_HD && Tiles.hasMapbox(ctx)) {
+            try {
+                val dm = DetailMap(ctx, scene)
+                val miss = dm.prefetch(plan, cancel) { t, f -> progress(t, 0.9f + f * 0.1f) }
+                if (cancel.get()) { dm.release(); return Result(emptyList(), "Cancelado.") }
+                detail = dm
+                if (miss > 0) AppLog.i("video", "satélite HD: $miss partes não baixaram (sem internet?)")
+            } catch (e: OutOfMemoryError) { AppLog.e("video", "sem memória para o satélite HD") }
+        }
+
         val uris = ArrayList<Uri>()
         val notes = ArrayList<String>()
         val presets = o.presets.sortedBy { it.ordinal }
@@ -231,7 +243,7 @@ object RouteVideo {
             val shown = pickMedia(ctx, all, plan, o, dur, w, h)
             val name = "ANDOSO_TRAJETO_Dia${day.number}_${preset.tag}_${Storage.stamp()}"
             progress("${preset.title}: desenhando…", base)
-            val res = renderOne(ctx, day, preset, w, h, br, dur, scene, plan, shown, counts, o, name, cancel) { f, txt ->
+            val res = renderOne(ctx, day, preset, w, h, br, dur, scene, plan, shown, counts, o, name, cancel, detail) { f, txt ->
                 progress("${preset.title}: $txt", base + span * f)
             }
             shown.forEach { it.card.recycle(); it.pin.recycle() }
@@ -239,6 +251,7 @@ object RouteVideo {
             notes += "${preset.title}: ${res.second}"
         }
         scene.texture.recycle()
+        detail?.let { AppLog.i("video", "satélite HD: ${it.builds} janelas montadas"); it.release() }
         val secs = (System.currentTimeMillis() - t0) / 1000
         val msg = if (cancel.get()) "Cancelado." else
             (if (uris.isNotEmpty()) "Salvo em DCIM/AndoSo/Trajetos (${uris.size} vídeo${if (uris.size > 1) "s" else ""}) em ${Fmt.seconds(secs)}.\n\n" else "") +
@@ -450,7 +463,8 @@ object RouteVideo {
 
     private fun renderOne(ctx: Context, day: DiaryDay, preset: VideoPreset, w0: Int, h0: Int, br0: Int, dur: Float,
                           scene: TerrainScene, plan: RoutePlan, shown: List<ShownMedia>, counts: Triple<Int, Int, Int>,
-                          o: VideoOptions, name: String, cancel: AtomicBoolean, progress: (Float, String) -> Unit): Pair<Uri?, String> {
+                          o: VideoOptions, name: String, cancel: AtomicBoolean, detail: DetailMap? = null,
+                          progress: (Float, String) -> Unit): Pair<Uri?, String> {
         val tmp = File(ctx.cacheDir, "trajeto_tmp.mp4")
         var w = w0; var h = h0; var br = br0
         var enc = try { VideoEncoder(w, h, br, FPS, tmp) } catch (e: Exception) {
@@ -471,7 +485,13 @@ object RouteVideo {
             val ys = FloatArray(plan.n) { i -> scene.heightAt(plan.x[i].toDouble(), plan.z[i].toDouble()) * EXAG }
             r.uploadRoute(plan.x, ys, plan.z, plan.dist)
             AppLog.i("video", "OpenGL: ${r.info}")
+            var lastBuild = -1
             ok = loop(frames, dur, w, h, scene, plan, shown, painter, cancel, progress, enc, null) { params, ptsNs ->
+                if (detail != null && params.detailOn > 0.02f && detail.needs(params.lookX, params.lookZ)) {
+                    detail.build(params.lookX, params.lookZ)
+                    r.setDetail(detail.bitmap, detail.rect)
+                    lastBuild++
+                }
                 r.draw(params, painter.bitmap)
                 r.swap(ptsNs)
             }
@@ -528,8 +548,10 @@ object RouteVideo {
             val dx = plan.xAt(d2) - plan.xAt(d1); val dz = plan.zAt(d2) - plan.zAt(d1)
             return atan2(dx, -dz)
         }
+        // câmera mais deitada, com céu e horizonte (como nos vídeos do Relive)
+        val pitch = Math.toRadians(if (portrait) 26.0 else 21.0).toFloat()
         fun followPose(d: Float, hd: Float) = Pose(plan.xAt(d), scene.heightAt(plan.xAt(d).toDouble(), plan.zAt(d).toDouble()) * EXAG,
-            plan.zAt(d), follow, Math.toRadians(38.0).toFloat(), hd, 0.28f)
+            plan.zAt(d), follow, pitch, hd, 0.35f)
         var heading = headingAt(0f)
         val startHeading = heading
         val endHeading = headingAt(total)
@@ -549,6 +571,11 @@ object RouteVideo {
             // segue as curvas pela distância percorrida (rápido no voo) e pelo tempo (termina a curva nas pausas)
             val moved = abs(d - lastD); lastD = d
             heading += dh * (1f - exp(-(dt / 0.9f + moved / (look * 0.45f))))
+            val followK = when {
+                t < INTRO -> ease(t / INTRO)
+                t > tl.flyEnd -> 1f - ease((t - tl.flyEnd) / 2.2f)
+                else -> 1f
+            }
             val pose = when {
                 t < INTRO -> {
                     val over = Pose(cx, cy, cz, overDist, Math.toRadians(62.0).toFloat(), startHeading, 0f)
@@ -562,8 +589,10 @@ object RouteVideo {
                 else -> followPose(d, heading)
             }
             val cam = camFor(pose, scene, w, h, fovY)
+            val ahead = follow * 0.9f
             val params = GlRenderer.FrameParams(cam.vp, cam.eye, skyTop, horizon,
-                pose.dist * 1.5f, pose.dist * 5.5f, d, pose.dist * 0.0042f, (5f + scene.cell.toFloat() * 0.1f) * EXAG)
+                pose.dist * 1.6f, pose.dist * 6.5f, d, pose.dist * 0.0042f, (5f + scene.cell.toFloat() * 0.1f) * EXAG,
+                detailOn = followK, lookX = plan.xAt(d) + sin(heading) * ahead, lookZ = plan.zAt(d) - cos(heading) * ahead)
             if (flat != null) {
                 flat.prepare(plan, d)
                 painter.paint(t, d, tl.flyEnd, dur, tl.photo(t)) { x, _, z, out -> flat.project(x, z, out) }
@@ -592,15 +621,19 @@ object RouteVideo {
         }
         val margin = 2500.0
         val dLat = Math.toDegrees(margin / 6_371_000.0); val dLon = Math.toDegrees(margin / (6_371_000.0 * cos(Math.toRadians(lat))))
-        val scene = TerrainScene.build(ctx, lat - dLat, lon - dLon, lat + dLat, lon + dLon, MapStyle.RELEVO, EXAG, cancel) { t, f -> progress(t, f * 0.5f) }
+        val style = if (Tiles.hasMapbox(ctx)) MapStyle.SATELITE_HD else MapStyle.RELEVO
+        val scene = TerrainScene.build(ctx, lat - dLat, lon - dLon, lat + dLat, lon + dLon, style, EXAG, cancel) { t, f -> progress(t, f * 0.5f) }
         sb.append("Relevo: ${if (scene.hasDem) "OK" else "FALTOU (terreno plano)"} · altitudes ${scene.minH.toInt()}–${scene.maxH.toInt()} m · grade ${scene.gw}x${scene.gh} · textura ${scene.texture.width}x${scene.texture.height}\n")
         val st = TrackStats().apply { pts.forEach { add(it) } }
         val plan = RoutePlan.build(pts, scene, st.distance, st.movingMs) ?: return sb.append("Rota de teste falhou\n").toString()
-        val o = VideoOptions().apply { durationSec = 12 }
+        val o = VideoOptions().apply { durationSec = 12; this.style = style }
+        val detail = if (style == MapStyle.SATELITE_HD) DetailMap(ctx, scene).also { it.prefetch(plan, cancel) { t, f -> progress(t, 0.5f + f * 0.1f) } } else null
+        sb.append("Mapa: ${style.title}\n")
         val day = DiaryDay(File(ctx.cacheDir, "teste")).apply { journey = "Teste"; number = 0; startMs = now }
         val res = renderOne(ctx, day, VideoPreset.WHATSAPP, 720, 1280, 6_000_000, 12f, scene, plan, emptyList(), Triple(0, 0, 0), o,
-            "ANDOSO_TESTE_3D_${Storage.stamp()}", cancel) { f, t -> progress("Vídeo de teste: $t", 0.5f + f * 0.5f) }
+            "ANDOSO_TESTE_3D_${Storage.stamp()}", cancel, detail) { f, t -> progress("Vídeo de teste: $t", 0.6f + f * 0.4f) }
         scene.texture.recycle()
+        detail?.let { sb.append("Satélite HD: ${it.builds} janelas, ${it.missing} partes faltando na última\n"); it.release() }
         sb.append("Vídeo de teste: ${if (res.first != null) "OK" else "FALHOU"} · ${res.second}\n")
         sb.append("Tempo total: ${(System.currentTimeMillis() - t0) / 1000} s · salvo em DCIM/AndoSo/Trajetos\n")
         return sb.toString()
@@ -677,6 +710,8 @@ private class OverlayPainter(
         if (t > flyEnd + 0.8f) summary(min(1f, (t - flyEnd - 0.8f) / 0.8f))
         if (t > dur - 4.6f) credits(min(1f, (t - (dur - 4.6f)) / 0.6f))
         signature()
+        // crédito do satélite HD na tela o tempo todo
+        if (o.style == MapStyle.SATELITE_HD && t <= dur - 4.6f) text(Tiles.CREDIT_MAPBOX, 40 * s, profRect.top - 14 * s, 19f, Color.WHITE, alpha = 0.85f)
     }
 
     private fun text(str: String, x: Float, y: Float, size: Float, color: Int, b: Boolean = false, align: Paint.Align = Paint.Align.LEFT, alpha: Float = 1f) {
@@ -788,6 +823,7 @@ private class OverlayPainter(
     private fun credits(a: Float) {
         val lines = mutableListOf(Tiles.CREDIT_DEM)
         if (o.style == MapStyle.SATELITE) lines += Tiles.CREDIT_SAT
+        if (o.style == MapStyle.SATELITE_HD) lines += Tiles.CREDIT_MAPBOX
         var y = profRect.top - 14 * s - (lines.size - 1) * 24 * s
         tp.textSize = 19f * s
         for (l in lines) {

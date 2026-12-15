@@ -13,7 +13,10 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-enum class MapStyle { RELEVO, SATELITE }
+enum class MapStyle(val title: String) {
+    RELEVO("Relevo"), SATELITE("Satélite"), SATELITE_HD("Satélite HD (Mapbox)");
+    val satellite get() = this != RELEVO
+}
 
 /**
  * O terreno da região do dia: alturas reais (em metros) numa grade e a textura (relevo pintado ou satélite).
@@ -48,7 +51,7 @@ class TerrainScene(
     }
 
     companion object {
-        const val MAX_GRID = 420
+        const val MAX_GRID = 640
 
         /**
          * Monta o terreno para a caixa (sul, oeste, norte, leste) já com margem.
@@ -122,16 +125,17 @@ class TerrainScene(
 
             // 3) textura
             // pixels de textura por pixel de relevo: mira ~2500 px de textura (nítido de perto), no mínimo 2x
-            val texScale = max(if (style == MapStyle.SATELITE) 3.0 else 2.0, minOf(8.0, 2500.0 / max(wPx, hPx)))
+            val texScale = max(if (style.satellite) 3.0 else 2.0, minOf(8.0, 2500.0 / max(wPx, hPx)))
             var tw = (wPx * texScale).toInt(); var th = (hPx * texScale).toInt()
             val cap = 3072
             if (max(tw, th) > cap) { val k = cap.toDouble() / max(tw, th); tw = (tw * k).toInt(); th = (th * k).toInt() }
             tw = max(tw, 64); th = max(th, 64)
             val relief = paintRelief(tw, th, wPx, hPx, mn, mx, exaggeration, mpp, hasDem) { gx, gy -> demAt(gx, gy) }
             var texture = relief
-            if (style == MapStyle.SATELITE) {
+            if (style.satellite) {
+                val src = if (style == MapStyle.SATELITE_HD && Tiles.hasMapbox(ctx)) Tiles.Source.MAPBOX else Tiles.Source.SAT
                 try {
-                    satellite(ctx, z, px0, py0, wPx, hPx, tw, th, relief, cancel, progress)?.let { texture = it; relief.recycle() }
+                    satellite(ctx, src, z, px0, py0, wPx, hPx, tw, th, relief, cancel, progress)?.let { texture = it; relief.recycle() }
                 } catch (e: OutOfMemoryError) { AppLog.e("mapa", "sem memória para o satélite; usando o relevo") }
             }
             return TerrainScene(z, px0, py0, mpp, gw, gh, step * mpp, heights, texture, hasDem, mn, mx, wPx * mpp, hPx * mpp)
@@ -183,11 +187,12 @@ class TerrainScene(
         }
 
         /** Mosaico de satélite recortado na região, com a sombra do relevo por cima. */
-        private fun satellite(ctx: Context, demZ: Int, px0: Double, py0: Double, wPx: Double, hPx: Double, tw: Int, th: Int,
+        private fun satellite(ctx: Context, src: Tiles.Source, demZ: Int, px0: Double, py0: Double, wPx: Double, hPx: Double, tw: Int, th: Int,
                               relief: Bitmap, cancel: AtomicBoolean, progress: (String, Float) -> Unit): Bitmap? {
-            // zoom do satélite: o maior que cabe na textura
-            var sz = 14
-            while (sz > demZ && max(wPx, hPx) * (1 shl (sz - demZ)) > 4096) sz--
+            // zoom do satélite: o maior que cabe na textura (o Mapbox vem em dobro de resolução, 512 px por pedaço)
+            val limit = if (src == Tiles.Source.MAPBOX) 2048 else 4096
+            var sz = minOf(src.maxZoom, 15)
+            while (sz > demZ && max(wPx, hPx) * (1 shl (sz - demZ)) > limit) sz--
             val k = (1 shl (sz - demZ)).toDouble()
             val sx0 = px0 * k; val sy0 = py0 * k; val sw = wPx * k; val sh = hPx * k
             val tx0 = floor(sx0 / 256).toInt(); val ty0 = floor(sy0 / 256).toInt()
@@ -195,7 +200,7 @@ class TerrainScene(
             val list = mutableListOf<Triple<Int, Int, Int>>()
             for (y in ty0..ty1) for (x in tx0..tx1) list += Triple(sz, x, y)
             progress("Baixando o satélite (${list.size} partes)…", 0.16f)
-            val miss = Tiles.ensure(ctx, Tiles.Source.SAT, list, cancel) { d, n -> progress("Baixando o satélite… $d/$n", 0.16f + 0.12f * d / n) }
+            val miss = Tiles.ensure(ctx, src, list, cancel) { d, n -> progress("Baixando o satélite… $d/$n", 0.16f + 0.12f * d / n) }
             if (miss == list.size) { AppLog.i("mapa", "satélite indisponível (sem internet e sem cache); usando o relevo"); return null }
             val out = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888)
             val c = Canvas(out)
@@ -203,7 +208,7 @@ class TerrainScene(
             c.drawBitmap(relief, null, Rect(0, 0, tw, th), paint)  // fundo para os tiles que faltarem
             val scale = tw / sw
             for ((_, x, y) in list) {
-                val b = Tiles.decode(ctx, Tiles.Source.SAT, sz, x, y) ?: continue
+                val b = Tiles.decode(ctx, src, sz, x, y) ?: continue
                 val l = ((x * 256 - sx0) * scale).toFloat(); val t = ((y * 256 - sy0) * scale).toFloat()
                 val s = (256 * scale).toFloat()
                 c.drawBitmap(b, null, RectF(l, t, l + s, t + s), paint)
@@ -226,7 +231,7 @@ class TerrainScene(
                 }
                 out.setPixels(a, 0, tw, 0, j, tw, 1)
             }
-            AppLog.i("mapa", "satélite z$sz · ${list.size} tiles (${miss} faltando) · textura ${tw}x$th")
+            AppLog.i("mapa", "satélite ${src.dir} z$sz · ${list.size} tiles (${miss} faltando) · textura ${tw}x$th")
             return out
         }
 

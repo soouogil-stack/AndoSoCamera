@@ -30,6 +30,9 @@ class GlRenderer(surface: Surface, private val w: Int, private val h: Int) {
     private var vaoTerrain = 0; private var vboTerrain = 0; private var iboTerrain = 0; private var terrainCount = 0
     private var vaoRoute = 0; private var vboRoute = 0; private var routeCount = 0
     private var texTerrain = 0; private var texOverlay = 0; private var overlayReady = false
+    private var texDetail = 0; private var detailSize = 0
+    private val detailRect = FloatArray(4)
+    private var anisotropy = 1f
 
     init {
         display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
@@ -109,9 +112,32 @@ class GlRenderer(surface: Surface, private val w: Int, private val h: Int) {
         if (ext.contains("GL_EXT_texture_filter_anisotropic")) {
             val maxA = FloatArray(1)
             GLES30.glGetFloatv(0x84FF, maxA, 0)   // MAX_TEXTURE_MAX_ANISOTROPY_EXT
-            GLES30.glTexParameterf(GLES30.GL_TEXTURE_2D, 0x84FE, minOf(8f, maxA[0]))
+            anisotropy = minOf(8f, maxA[0])
+            GLES30.glTexParameterf(GLES30.GL_TEXTURE_2D, 0x84FE, anisotropy)
         }
         checkGl("terreno")
+    }
+
+    /** Satélite HD perto da câmera: envia a janela nova e o retângulo do mundo que ela cobre. */
+    fun setDetail(bmp: Bitmap, rect: FloatArray) {
+        if (texDetail == 0) {
+            val ids = IntArray(1)
+            GLES30.glGenTextures(1, ids, 0); texDetail = ids[0]
+        }
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texDetail)
+        if (detailSize != bmp.width) {
+            GLUtils.texImage2D(GLES30.GL_TEXTURE_2D, 0, bmp, 0); detailSize = bmp.width
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MIN_FILTER, GLES30.GL_LINEAR_MIPMAP_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_MAG_FILTER, GLES30.GL_LINEAR)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_S, GLES30.GL_CLAMP_TO_EDGE)
+            GLES30.glTexParameteri(GLES30.GL_TEXTURE_2D, GLES30.GL_TEXTURE_WRAP_T, GLES30.GL_CLAMP_TO_EDGE)
+            if (anisotropy > 1f) GLES30.glTexParameterf(GLES30.GL_TEXTURE_2D, 0x84FE, anisotropy)
+        } else GLUtils.texSubImage2D(GLES30.GL_TEXTURE_2D, 0, 0, 0, bmp)
+        GLES30.glGenerateMipmap(GLES30.GL_TEXTURE_2D)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
+        System.arraycopy(rect, 0, detailRect, 0, 4)
+        checkGl("satélite HD")
     }
 
     /**
@@ -171,7 +197,8 @@ class GlRenderer(surface: Surface, private val w: Int, private val h: Int) {
         val mvp: FloatArray, val eye: FloatArray,
         val skyTop: FloatArray, val horizon: FloatArray,
         val fogStart: Float, val fogEnd: Float,
-        val progress: Float, val halfWidth: Float, val lift: Float
+        val progress: Float, val halfWidth: Float, val lift: Float,
+        val detailOn: Float = 0f, val lookX: Float = 0f, val lookZ: Float = 0f
     )
 
     fun draw(p: FrameParams, overlay: Bitmap?) {
@@ -200,6 +227,12 @@ class GlRenderer(surface: Surface, private val w: Int, private val h: Int) {
         GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, texTerrain)
         GLES30.glUniform1i(GLES30.glGetUniformLocation(progTerrain, "uTex"), 0)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE1)
+        GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, if (texDetail != 0) texDetail else texTerrain)
+        GLES30.glUniform1i(GLES30.glGetUniformLocation(progTerrain, "uDetail"), 1)
+        GLES30.glUniform4fv(GLES30.glGetUniformLocation(progTerrain, "uDetailRect"), 1, detailRect, 0)
+        GLES30.glUniform1f(GLES30.glGetUniformLocation(progTerrain, "uDetailOn"), if (texDetail != 0) p.detailOn else 0f)
+        GLES30.glActiveTexture(GLES30.GL_TEXTURE0)
         GLES30.glBindVertexArray(vaoTerrain)
         GLES30.glDrawElements(GLES30.GL_TRIANGLES, terrainCount, GLES30.GL_UNSIGNED_INT, 0)
 
@@ -215,6 +248,14 @@ class GlRenderer(surface: Surface, private val w: Int, private val h: Int) {
             GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uLift"), p.lift)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uProgress"), p.progress)
             GLES30.glBindVertexArray(vaoRoute)
+            // brilho em volta da linha, depois a linha
+            GLES30.glDepthMask(false)
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uHalfW"), p.halfWidth * 2.8f)
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uGlow"), 1f)
+            GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, routeCount)
+            GLES30.glDepthMask(true)
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uHalfW"), p.halfWidth)
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uGlow"), 0f)
             GLES30.glDrawArrays(GLES30.GL_TRIANGLE_STRIP, 0, routeCount)
             GLES30.glDisable(GLES30.GL_POLYGON_OFFSET_FILL)
         }
@@ -300,15 +341,25 @@ void main(){ float t = smoothstep(-0.1, 1.0, vY); o = vec4(mix(uHorizon, uTop, t
 layout(location=0) in vec3 aPos;
 layout(location=1) in vec2 aUv;
 uniform mat4 uMvp; uniform vec3 uEye;
-out vec2 vUv; out float vDist;
-void main(){ vUv = aUv; vDist = distance(aPos, uEye); gl_Position = uMvp * vec4(aPos, 1.0); }"""
+out vec2 vUv; out float vDist; out vec2 vXZ;
+void main(){ vUv = aUv; vXZ = aPos.xz; vDist = distance(aPos, uEye); gl_Position = uMvp * vec4(aPos, 1.0); }"""
         private const val FS_TERRAIN = """#version 300 es
 precision highp float;
-in vec2 vUv; in float vDist;
-uniform sampler2D uTex; uniform vec3 uFog; uniform vec2 uFogRange;
+in vec2 vUv; in float vDist; in vec2 vXZ;
+uniform sampler2D uTex; uniform sampler2D uDetail; uniform vec4 uDetailRect; uniform float uDetailOn;
+uniform vec3 uFog; uniform vec2 uFogRange;
 out vec4 o;
 void main(){
   vec3 c = texture(uTex, vUv).rgb;
+  if (uDetailOn > 0.0) {
+    vec2 d = (vXZ - uDetailRect.xy) / (uDetailRect.zw - uDetailRect.xy);
+    if (d.x > 0.0 && d.y > 0.0 && d.x < 1.0 && d.y < 1.0) {
+      vec4 hd = texture(uDetail, d);
+      float e = min(min(d.x, 1.0 - d.x), min(d.y, 1.0 - d.y));
+      float w = smoothstep(0.0, 0.12, e) * hd.a * uDetailOn;
+      c = mix(c, hd.rgb / max(hd.a, 0.001), w);
+    }
+  }
   float f = clamp((vDist - uFogRange.x) / (uFogRange.y - uFogRange.x), 0.0, 1.0);
   o = vec4(mix(c, uFog, pow(f, 1.4)), 1.0);
 }"""
@@ -327,9 +378,15 @@ void main(){
 }"""
         private const val FS_ROUTE = """#version 300 es
 precision highp float;
-in float vSide; in float vDist; uniform float uProgress; out vec4 o;
+in float vSide; in float vDist; uniform float uProgress; uniform float uGlow; out vec4 o;
 void main(){
   float e = abs(vSide);
+  if (uGlow > 0.5) {
+    bool dn = vDist <= uProgress;
+    float g = (1.0 - e) * (1.0 - e);
+    o = vec4(dn ? vec3(1.0, 0.78, 0.35) : vec3(1.0), g * (dn ? 0.42 : 0.14));
+    return;
+  }
   bool done = vDist <= uProgress;
   vec3 inner = done ? vec3(0.878, 0.639, 0.227) : vec3(1.0, 1.0, 1.0);
   vec3 border = done ? vec3(0.16, 0.11, 0.06) : vec3(0.25, 0.25, 0.25);

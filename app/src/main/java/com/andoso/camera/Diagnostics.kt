@@ -57,6 +57,7 @@ object Diagnostics {
             val lm = ctx.getSystemService(android.location.LocationManager::class.java)
             sb.append("GPS ligado no celular: ${lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)} · serviço do Diário rodando: ${TrackService.running}\n")
             sb.append("Assinatura nas fotos: ${listOf("desligada", "durante o Diário", "sempre")[Selos.signatureMode(ctx).coerceIn(0, 2)]}\n")
+            sb.append("Chave do Mapbox: ${if (Tiles.hasMapbox(ctx)) "configurada" else "não"}\n")
             sb.append(Tiles.cacheSummary(ctx)).append('\n')
             sb.append(Diario.diagnostics(ctx))
         } catch (e: Exception) { sb.append("erro ao montar esta parte: ${e.message}\n") }

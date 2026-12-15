@@ -131,6 +131,16 @@ class DiarioActivity : Activity() {
         prep.addView(scrollRow(
             Ui.chip(this, "Baixar mapa da região (30 km)") { downloadRegion() },
             Ui.chip(this, "Limpar mapa") { Tiles.clear(this); rebuild() }))
+        // satélite HD (Mapbox)
+        prep.addView(p("\nSatélite HD (Mapbox, o mesmo do Relive): " +
+            if (Tiles.hasMapbox(this)) "chave configurada ✓" else "cole a chave pública (começa com pk.) da sua conta Mapbox."))
+        prep.addView(scrollRow(
+            Ui.chip(this, "Colar chave do Mapbox") { pasteMapbox() },
+            Ui.chip(this, "Testar chave") { testMapbox() },
+            Ui.chip(this, "Abrir conta Mapbox") {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.mapbox.com/account/access-tokens/"))) } catch (_: Exception) {}
+            }))
+        prep.addView(p("O satélite HD baixa na hora de gerar o vídeo (precisa de internet, ~30–60 MB por dia de caminhada)."))
         val pm = getSystemService(PowerManager::class.java)
         if (!pm.isIgnoringBatteryOptimizations(packageName)) {
             prep.addView(p("A Motorola pode desligar o GPS do app com a tela apagada. Libere a bateria do app:"))
@@ -310,6 +320,27 @@ class DiarioActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------------------ Mapbox
+
+    private fun pasteMapbox() {
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        val txt = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()?.trim() ?: ""
+        val token = Regex("pk\\.[A-Za-z0-9_\\-.]+").find(txt)?.value
+        if (token == null) { toast("Copie primeiro a chave pública do Mapbox (começa com pk.)"); return }
+        Tiles.setMapboxToken(this, token)
+        toast("Chave do Mapbox salva. Testando…")
+        rebuild()
+        testMapbox()
+    }
+
+    private fun testMapbox() {
+        val ll = Diario.lastLocation?.let { Pair(it.latitude, it.longitude) } ?: lastKnown() ?: Pair(-20.5386, -47.4008)
+        worker.execute {
+            val r = Tiles.testMapbox(this, ll.first, ll.second)
+            runOnUiThread { AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert).setTitle("Satélite HD").setMessage(r).setPositiveButton("OK", null).show() }
+        }
+    }
+
     // ------------------------------------------------------------------ mapa offline e GPX
 
     private fun downloadRegion() {
@@ -363,8 +394,14 @@ class DiarioActivity : Activity() {
             addView(Ui.choice(this@DiarioActivity, durs.map { when (it) { -1 -> "Padrão da rede"; 0 -> "Completo"; else -> "${it}s" } }, 0) { o.durationSec = durs[it] })
         })
         box.addView(label("Mapa"))
-        box.addView(Ui.choice(this, listOf("Relevo", "Satélite"), o.style.ordinal) { o.style = MapStyle.values()[it] })
-        box.addView(p("Relevo: livre para qualquer uso, inclusive vídeo monetizado. Satélite: imagens Sentinel-2 (EOX), só para uso pessoal, não monetizado; o crédito aparece no fim do vídeo."))
+        if (Tiles.hasMapbox(this)) o.style = MapStyle.SATELITE_HD
+        box.addView(HorizontalScrollView(this).apply {
+            addView(Ui.choice(this@DiarioActivity, MapStyle.values().map { it.title }, o.style.ordinal) {
+                o.style = MapStyle.values()[it]
+                if (o.style == MapStyle.SATELITE_HD && !Tiles.hasMapbox(this@DiarioActivity)) toast("Cole a chave do Mapbox no Diário para usar o satélite HD")
+            })
+        })
+        box.addView(p("Satélite HD: imagens do Mapbox, as mais nítidas, com o crédito © Mapbox © Maxar na tela. Relevo: livre para qualquer uso. Satélite: Sentinel-2, só uso pessoal."))
         box.addView(label("O que aparece"))
         box.addView(HorizontalScrollView(this).apply { addView(Ui.row(this@DiarioActivity,
             Ui.toggle(this@DiarioActivity, "Números", o.showStats) { o.showStats = it },
