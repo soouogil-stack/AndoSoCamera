@@ -150,7 +150,25 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
                 try { all[id] = Caps(id, mgr.getCameraCharacteristics(id)) } catch (_: Exception) {}
             }
             val back = all.values.filter { it.facing == CameraMetadata.LENS_FACING_BACK }
-            val main = back.firstOrNull { it.logicalMulti } ?: back.minByOrNull { it.id.toIntOrNull() ?: 99 }
+            // Se as lentes físicas aparecem separadas (versão M no Edge 60 Pro: câmeras 0, 2 e 3),
+            // abre cada uma direto: dá ISO até 19200 (pela câmera "junta" o limite é 6400) e RAW de cada sensor.
+            val physical = back.filter { !it.logicalMulti }
+            val logical = back.firstOrNull { it.logicalMulti }
+            if (physical.size >= 2) {
+                val mainP = physical.minByOrNull { kotlin.math.abs(it.equivFocal() - 24f) }!!
+                val base = mainP.equivFocal()
+                val list = physical.sortedBy { it.equivFocal() }.map { c ->
+                    val r = c.equivFocal() / base
+                    val label = when {
+                        c == mainP -> "1x"
+                        r < 1f && logical?.zoomRange != null && logical.zoomRange.lower < 0.95f -> fmtX(logical.zoomRange.lower)
+                        else -> fmtX(r)
+                    }
+                    LensOption(label, c.id, 1f, c.equivFocal())
+                }
+                return Pair(list, all)
+            }
+            val main = logical ?: back.minByOrNull { it.id.toIntOrNull() ?: 99 }
                 ?: return Pair(emptyList(), all)
             val baseEq = main.equivFocal()
             val lenses = mutableListOf<LensOption>()

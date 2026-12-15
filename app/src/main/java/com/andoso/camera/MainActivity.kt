@@ -352,7 +352,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     private fun defaultLensFor(m: Mode): LensOption? {
         if (lenses.isEmpty()) return null
-        val main = lenses.minByOrNull { kotlin.math.abs(it.zoomRatio - 1f) + if (it.equivFocal > 40f) 10f else 0f }
+        val main = lenses.firstOrNull { it.label == "1x" }
+            ?: lenses.minByOrNull { kotlin.math.abs(it.zoomRatio - 1f) + if (it.equivFocal > 40f) 10f else 0f }
         return when (m) {
             Mode.CAMINHADA, Mode.PAISAGEM, Mode.ASTRO -> lenses.minByOrNull { it.equivFocal } ?: main
             Mode.LUA -> lenses.maxByOrNull { it.equivFocal } ?: main
@@ -630,8 +631,11 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             val lo = max(1f, currentLens?.zoomRatio ?: 1f)
             val hi = min(zr.upper, 20f)
             val steps = ((hi - lo) / 0.5f).roundToInt() + 1
+            // mostra o aumento total em relação à lente 1x (a tele já começa em ~3x)
+            val mainEq = lenses.firstOrNull { it.label == "1x" }?.equivFocal ?: (currentLens?.equivFocal ?: 1f)
+            val factor = (currentLens?.equivFocal ?: mainEq) / mainEq / (currentLens?.zoomRatio ?: 1f)
             if (steps > 1) panel.addView(Ui.slider(this, "Zoom", steps, ((settings.moonZoom - lo) / 0.5f).roundToInt().coerceIn(0, steps - 1),
-                { p -> String.format(Locale.US, "%.1fx", lo + p * 0.5f) }) { p -> settings.moonZoom = lo + p * 0.5f; engine.refresh() })
+                { p -> String.format(Locale.US, "%.1fx", (lo + p * 0.5f) * factor) }) { p -> settings.moonZoom = lo + p * 0.5f; engine.refresh() })
         }
         val sh = Fmt.shutterList(c.minExposureNs, c.maxExposureNs).filter { it in 125_000L..66_700_000L }
         if (sh.isNotEmpty()) panel.addView(Ui.slider(this, "Obturador", sh.size, sh.indexOfFirst { it >= settings.moonExposureNs }.coerceAtLeast(0),
