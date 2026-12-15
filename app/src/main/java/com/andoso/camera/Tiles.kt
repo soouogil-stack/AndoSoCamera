@@ -27,7 +27,8 @@ object Tiles {
         fun url(z: Int, x: Int, y: Int, token: String): String = when (this) {
             DEM -> "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"
             SAT -> "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/$z/$y/$x.jpg"
-            MAPBOX -> "https://api.mapbox.com/v4/mapbox.satellite/$z/$x/$y@2x.jpg90?access_token=$token"
+            // Static Tiles API (a conta grátis sem cartão libera esta, com limite de 20 mil por mês)
+            MAPBOX -> "https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/256/$z/$x/$y@2x?access_token=$token"
         }
     }
 
@@ -43,6 +44,21 @@ object Tiles {
     fun hasMapbox(ctx: Context) = mapboxToken(ctx).startsWith("pk.")
 
     @Volatile var lastHttpCode = 0
+
+    /** Quantos pedaços do Mapbox o app baixou neste mês (o plano grátis sem cartão vai até 20 mil). */
+    @Synchronized
+    private fun countMapbox(ctx: Context) {
+        val p = ctx.getSharedPreferences("ando", Context.MODE_PRIVATE)
+        val month = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(java.util.Date())
+        val n = if (p.getString("mapbox_mes", "") == month) p.getInt("mapbox_qtd", 0) else 0
+        p.edit().putString("mapbox_mes", month).putInt("mapbox_qtd", n + 1).apply()
+    }
+
+    fun mapboxUsage(ctx: Context): Int {
+        val p = ctx.getSharedPreferences("ando", Context.MODE_PRIVATE)
+        val month = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.US).format(java.util.Date())
+        return if (p.getString("mapbox_mes", "") == month) p.getInt("mapbox_qtd", 0) else 0
+    }
 
     const val CREDIT_DEM = "Relevo: Terrain Tiles (Mapzen/AWS) · SRTM e GMTED2010 (USGS)"
     const val CREDIT_SAT = "Satélite: Sentinel-2 cloudless 2024 · s2maps.eu · EOX IT Services GmbH (dados Copernicus Sentinel 2024 modificados)"
@@ -78,6 +94,7 @@ object Tiles {
             }
             val tmp = File(f.path + ".tmp")
             conn.inputStream.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+            if (s == Source.MAPBOX) countMapbox(ctx)
             tmp.renameTo(f)
         } catch (e: Exception) {
             false
@@ -143,7 +160,9 @@ object Tiles {
         val (nd, bd) = count(File(root(ctx), Source.DEM.dir))
         val (ns, bs) = count(File(root(ctx), Source.SAT.dir))
         val (nm, bm) = count(File(root(ctx), Source.MAPBOX.dir))
-        return "Mapa guardado: relevo $nd tiles, satélite $ns tiles, satélite HD $nm tiles (${(bd + bs + bm) / 1_000_000} MB)"
+        val used = mapboxUsage(ctx)
+        return "Mapa guardado: relevo $nd tiles, satélite $ns tiles, satélite HD $nm tiles (${(bd + bs + bm) / 1_000_000} MB)" +
+            if (used > 0) " · Mapbox este mês: $used de 20.000" else ""
     }
 
     fun clear(ctx: Context) { root(ctx).deleteRecursively() }
@@ -163,6 +182,7 @@ object Tiles {
         else when (lastHttpCode) {
             401 -> "A chave foi recusada (HTTP 401). Confira se copiou o token inteiro, começando com pk."
             403 -> "O Mapbox recusou o acesso (HTTP 403). A chave pode ter restrição de URL ou de app."
+            429 -> "O Mapbox disse que passou do limite (HTTP 429). Sem cartão, a conta grátis libera 20 mil pedaços por mês."
             else -> "Falhou (HTTP $lastHttpCode)."
         }
         b?.recycle()

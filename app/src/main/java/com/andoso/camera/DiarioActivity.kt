@@ -140,7 +140,7 @@ class DiarioActivity : Activity() {
             Ui.chip(this, "Abrir conta Mapbox") {
                 try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://console.mapbox.com/account/access-tokens/"))) } catch (_: Exception) {}
             }))
-        prep.addView(p("O satélite HD baixa na hora de gerar o vídeo (precisa de internet, ~30–60 MB por dia de caminhada)."))
+        prep.addView(p("O satélite HD baixa na hora de gerar o vídeo (precisa de internet). Cada dia gasta uns 500–700 dos 20 mil pedaços grátis do mês; gerar de novo o mesmo dia não gasta mais."))
         val pm = getSystemService(PowerManager::class.java)
         if (!pm.isIgnoringBatteryOptimizations(packageName)) {
             prep.addView(p("A Motorola pode desligar o GPS do app com a tela apagada. Libere a bateria do app:"))
