@@ -1,0 +1,18 @@
+name: Exportar android.jar
+on:
+  push:
+    branches: [sdk]
+permissions:
+  contents: write
+jobs:
+  jar:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          mkdir -p /tmp/j && cd /tmp/j
+          ls $ANDROID_HOME/platforms
+          cp $ANDROID_HOME/platforms/android-35/android.jar . || cp $(ls -d $ANDROID_HOME/platforms/android-3*/ | tail -1)android.jar .
+          git init -q && git checkout -q -b sdk-jar
+          git config user.name gha && git config user.email a@b.c
+          git add . && git commit -qm jar
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" sdk-jar
