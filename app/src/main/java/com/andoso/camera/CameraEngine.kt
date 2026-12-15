@@ -15,7 +15,10 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.DngCreator
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.camera2.params.DynamicRangeProfiles
 import android.hardware.camera2.params.MeteringRectangle
+import android.hardware.camera2.params.TonemapCurve
+import android.media.MediaCodecInfo
 import android.hardware.camera2.params.OutputConfiguration
 import android.hardware.camera2.params.SessionConfiguration
 import android.media.Image
@@ -76,6 +79,15 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
     private var rawReader: ImageReader? = null
     private var recorderSurface: Surface? = null
     private var recorderSurfaceSize: Size? = null
+    private var recorderSurfaceHdr = false
+    private var yuvReader: ImageReader? = null
+
+    // Fluxo contínuo (Astro rápido)
+    @Volatile private var streaming = false
+    @Volatile private var streamSink: ((Image) -> Unit)? = null
+    private var streamCount = 0
+    private var streamTarget = 0
+    private var streamFinish: ((Int, Boolean) -> Unit)? = null
     @Volatile var sessionKind = SessionKind.PHOTO; private set
     @Volatile var previewSize = Size(1440, 1080); private set
     @Volatile var lastResult: TotalCaptureResult? = null; private set
@@ -116,6 +128,7 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
             closeInternal()
             cameraId = id
             sessionKind = kind
+            lastResult = null
             val c = try { Caps(id, mgr.getCameraCharacteristics(id)) } catch (e: Exception) {
                 cb.onError("Câmera $id indisponível"); return@post
             }
@@ -165,6 +178,8 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
         device = null
         jpegReader?.close(); jpegReader = null
         rawReader?.close(); rawReader = null
+        yuvReader?.close(); yuvReader = null
+        streaming = false; streamSink = null
         synchronized(rawImages) { rawImages.values.forEach { it.close() }; rawImages.clear(); rawResults.clear() }
         previewSurface?.release(); previewSurface = null
     }
@@ -185,8 +200,18 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
         val outputs = mutableListOf(OutputConfiguration(pv))
         jpegReader?.close(); jpegReader = null
         rawReader?.close(); rawReader = null
+        val hdr = useHdr()
 
-        if (sessionKind == SessionKind.PHOTO) {
+        if (streaming) {
+            val ys = c.yuvMaxSize()
+            val yr = ImageReader.newInstance(ys.width, ys.height, ImageFormat.YUV_420_888, 4)
+            yr.setOnImageAvailableListener({ r ->
+                val img = try { r.acquireNextImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
+                try { streamSink?.invoke(img) } catch (e: Exception) { AppLog.e("fluxo", "quadro", e) } finally { img.close() }
+            }, imgHandler)
+            yuvReader = yr
+            outputs += OutputConfiguration(yr.surface)
+        } else if (sessionKind == SessionKind.PHOTO) {
             val js = c.jpegSize()
             val jr = ImageReader.newInstance(js.width, js.height, ImageFormat.JPEG, 3)
             jr.setOnImageAvailableListener({ r ->
@@ -213,20 +238,38 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
             }
         } else {
             val vs = videoSizeForMode()
-            try { ensureRecorderSurface(vs) } catch (e: Exception) {
+            try { ensureRecorderSurface(vs, hdr) } catch (e: Exception) {
+                if (hdr) {
+                    settings.walkColor = 0
+                    cb.onError("Este modo não aceitou HDR 10 bits; voltei para a cor normal.")
+                    createSession(); return
+                }
                 cb.onError("Falha ao preparar o vídeo: ${e.message}"); return
             }
             outputs += OutputConfiguration(recorderSurface!!)
+            if (hdr && android.os.Build.VERSION.SDK_INT >= 33) {
+                outputs.forEach { it.dynamicRangeProfile = DynamicRangeProfiles.HLG10 }
+            }
         }
 
         val cfg = SessionConfiguration(SessionConfiguration.SESSION_REGULAR, outputs, camExecutor,
             object : CameraCaptureSession.StateCallback() {
                 override fun onConfigured(s: CameraCaptureSession) {
                     session = s
+                    if (streaming) { startStreamRepeating(); return }
                     startPreview()
                     cb.onCameraReady(c, ps, sessionKind)
                 }
                 override fun onConfigureFailed(s: CameraCaptureSession) {
+                    if (streaming) {
+                        cb.onError("O fluxo contínuo não foi aceito; use o Astro normal.")
+                        finishStream(); return
+                    }
+                    if (hdr) {
+                        settings.walkColor = 0
+                        cb.onError("HDR 10 bits não foi aceito pela câmera; voltei para a cor normal.")
+                        createSession(); return
+                    }
                     if (rawReader != null) {
                         // Algumas combinações não aceitam RAW junto: tenta de novo sem ele
                         settings.proRaw = false; settings.astroSaveDng = false
@@ -256,7 +299,7 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
 
     private fun configureRecorder(
         r: MediaRecorder, size: Size, fps: Int, audio: Boolean, captureRate: Double?,
-        bitrate: Int, orientation: Int, output: (MediaRecorder) -> Unit
+        bitrate: Int, orientation: Int, hdr: Boolean = false, output: (MediaRecorder) -> Unit
     ) {
         if (audio) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE)
@@ -266,7 +309,15 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
         if (captureRate != null) r.setCaptureRate(captureRate)
         r.setVideoFrameRate(fps)
         r.setVideoSize(size.width, size.height)
-        r.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+        if (hdr) {
+            r.setVideoEncoder(MediaRecorder.VideoEncoder.HEVC)
+            r.setVideoEncodingProfileLevel(
+                MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                MediaCodecInfo.CodecProfileLevel.HEVCMainTierLevel51
+            )
+        } else {
+            r.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+        }
         if (audio) {
             r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
             r.setAudioEncodingBitRate(192_000)
@@ -277,20 +328,31 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
     }
 
     /** Superfície persistente do gravador: a sessão fica pronta e o REC começa na hora. */
-    private fun ensureRecorderSurface(size: Size) {
-        if (recorderSurface != null && recorderSurfaceSize == size) return
+    private fun ensureRecorderSurface(size: Size, hdr: Boolean) {
+        if (recorderSurface != null && recorderSurfaceSize == size && recorderSurfaceHdr == hdr) return
         recorderSurface?.release()
+        recorderSurface = null
         val s = MediaCodec.createPersistentInputSurface()
         val tmp = File(ctx.cacheDir, "init_rec.mp4")
         val r = newRecorder()
-        configureRecorder(r, size, 30, false, null, 10_000_000, 0) { it.setOutputFile(tmp.absolutePath) }
-        r.setInputSurface(s)
-        r.prepare()
-        r.release()
-        tmp.delete()
+        try {
+            configureRecorder(r, size, 30, false, null, 10_000_000, 0, hdr) { it.setOutputFile(tmp.absolutePath) }
+            r.setInputSurface(s)
+            r.prepare()
+        } catch (e: Exception) {
+            s.release(); throw e
+        } finally {
+            r.release()
+            tmp.delete()
+        }
         recorderSurface = s
         recorderSurfaceSize = size
+        recorderSurfaceHdr = hdr
     }
+
+    /** HDR 10 bits só no modo Caminhada, quando a câmera e o codificador suportam. */
+    fun useHdr(): Boolean = sessionKind == SessionKind.VIDEO && mode == Mode.CAMINHADA &&
+        settings.walkColor == 2 && (caps?.hlg10 == true) && Caps.hevcMain10Supported()
 
     // ------------------------------------------------------------------ visor
 
@@ -383,6 +445,10 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
                 aeAuto(b)
                 setWb(b, WbPreset.AUTO)
                 stabilize(b, !settings.walkGyroflow)
+                if (settings.walkColor == 1 && c.tonemapCurve) {
+                    b.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_CONTRAST_CURVE)
+                    b.set(CaptureRequest.TONEMAP_CURVE, LOG_CURVE)
+                }
                 val fps = if (settings.walk60 && c.supportsFps(60)) 60 else 30
                 b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(fps, fps))
             }
@@ -694,6 +760,76 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
 
     fun cancelJob() { cancelRequested = true }
 
+    // ------------------------------------------------------------------ fluxo contínuo (Astro rápido)
+
+    /**
+     * Liga o sensor em repetição com a exposição do Astro (1/3 s) e entrega cada quadro YUV em [onImage]
+     * (na thread de imagens), sem tempo morto entre as fotos. Para depois de [frames] quadros ou ao cancelar.
+     */
+    fun startStream(frames: Int, onImage: (Image) -> Unit, onFinish: (Int, Boolean) -> Unit) {
+        camHandler.post {
+            if (device == null || caps == null) { onFinish(0, true); return@post }
+            busy = true
+            cancelRequested = false
+            streamCount = 0
+            streamTarget = frames
+            streamFinish = onFinish
+            streamSink = { img ->
+                if (streamCount < streamTarget && !cancelRequested) {
+                    onImage(img)
+                    streamCount++
+                }
+                if (streamCount >= streamTarget || cancelRequested) {
+                    streamSink = null
+                    camHandler.post { finishStream() }
+                }
+            }
+            streaming = true
+            try { session?.close() } catch (_: Exception) {}
+            session = null
+            createSession()
+        }
+    }
+
+    private fun startStreamRepeating() {
+        val s = session ?: return
+        val d = device ?: return
+        val yr = yuvReader ?: return
+        try {
+            val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
+            previewSurface?.let { b.addTarget(it) }
+            b.addTarget(yr.surface)
+            applyControls(b, still = true)
+            s.setRepeatingRequest(b.build(), liveCallback, camHandler)
+            AppLog.i("fluxo", "ligado: ${yr.width}x${yr.height} · ${Fmt.shutter(settings.astroExposureNs)} · ISO ${settings.astroIso}")
+        } catch (e: Exception) {
+            cb.onError("Fluxo contínuo: ${e.message}")
+            finishStream()
+        }
+    }
+
+    private fun finishStream() {
+        if (!streaming) return
+        streaming = false
+        streamSink = null
+        try { session?.stopRepeating() } catch (_: Exception) {}
+        try { session?.close() } catch (_: Exception) {}
+        session = null
+        val done = streamFinish
+        streamFinish = null
+        val count = streamCount
+        val cancelled = cancelRequested
+        // fecha o leitor só depois que a thread de imagens terminar o quadro atual
+        imgHandler.post {
+            yuvReader?.close(); yuvReader = null
+            camHandler.post {
+                busy = false
+                createSession()
+                done?.invoke(count, cancelled)
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ vídeo
 
     fun toggleRecording() { camHandler.post { if (recording) stopRecordingInternal() else startRecordingInternal() } }
@@ -719,7 +855,7 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
             configureRecorder(
                 r, size, fps, audio = !timelapse,
                 captureRate = if (timelapse) 1.0 / settings.tlIntervalSec else null,
-                bitrate = bitrate, orientation = jpegOrientation()
+                bitrate = bitrate, orientation = jpegOrientation(), hdr = recorderSurfaceHdr
             ) { it.setOutputFile(pv.pfd.fileDescriptor) }
             r.setInputSurface(surf)
             r.prepare()
@@ -776,6 +912,20 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
 
     companion object {
         const val PREVIEW_MAX_EXP = 100_000_000L // 1/10 s no visor
+
+        /** Curva "plana" estilo Log: levanta as sombras e segura os altos para editar a cor depois. */
+        val LOG_CURVE: TonemapCurve by lazy {
+            val n = 33
+            val pts = FloatArray(n * 2)
+            val k = 40.0
+            for (i in 0 until n) {
+                val x = i / (n - 1).toFloat()
+                val y = (Math.log(1 + k * x) / Math.log(1 + k)).toFloat()
+                pts[i * 2] = x
+                pts[i * 2 + 1] = (0.06f + 0.86f * y).coerceIn(0f, 1f)
+            }
+            TonemapCurve(pts, pts.copyOf(), pts.copyOf())
+        }
 
         fun exifFromDegrees(d: Int): Int = when (d) {
             90 -> android.media.ExifInterface.ORIENTATION_ROTATE_90

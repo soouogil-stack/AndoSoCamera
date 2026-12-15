@@ -50,6 +50,7 @@ class Settings {
     var peaking = false
 
     // Caminhada
+    var walkColor = 0            // 0 normal · 1 plano (Log) · 2 HDR 10 bits
     var walkGyroflow = false
     var walkUhd = false
     var walk60 = false
@@ -77,6 +78,7 @@ class Settings {
     var astroHalfRes = false
     var astroWb = WbPreset.NOITE
     var astroNoiseReductionOff = true
+    var astroFast = true          // fluxo contínuo (sem tempo morto entre fotos)
 
     // Lua
     var moonFrames = 30

@@ -6,7 +6,11 @@ import android.graphics.SurfaceTexture
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.params.DynamicRangeProfiles
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaRecorder
+import android.os.Build
 import android.util.Range
 import android.util.Size
 import android.util.SizeF
@@ -78,6 +82,19 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
 
     fun jpegSize(): Size =
         map?.getOutputSizes(ImageFormat.JPEG)?.maxByOrNull { it.width.toLong() * it.height } ?: Size(4000, 3000)
+
+    fun yuvMaxSize(): Size =
+        map?.getOutputSizes(ImageFormat.YUV_420_888)?.maxByOrNull { it.width.toLong() * it.height } ?: jpegSize()
+
+    /** Pós-processamento manual: permite a curva "plana" (Log). */
+    val tonemapCurve get() = capabilities.contains(CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING)
+
+    /** Vídeo HDR 10 bits (HLG) liberado por esta câmera. */
+    val hlg10: Boolean
+        get() = if (Build.VERSION.SDK_INT >= 33) {
+            val p = ch.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES)
+            p?.supportedProfiles?.contains(DynamicRangeProfiles.HLG10) == true
+        } else false
 
     fun rawSize(): Size? =
         if (!raw) null else map?.getOutputSizes(ImageFormat.RAW_SENSOR)?.maxByOrNull { it.width.toLong() * it.height }
@@ -198,6 +215,23 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
                 }
             }
             return Pair(lenses, all)
+        }
+
+        private var main10: Boolean? = null
+
+        /** O codificador do celular grava HEVC 10 bits? */
+        fun hevcMain10Supported(): Boolean {
+            main10?.let { return it }
+            val ok = try {
+                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+                    info.isEncoder && info.supportedTypes.any { it.equals("video/hevc", true) } &&
+                        info.getCapabilitiesForType("video/hevc").profileLevels.any {
+                            it.profile == MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10
+                        }
+                }
+            } catch (_: Exception) { false }
+            main10 = ok
+            return ok
         }
 
         fun frontId(all: Map<String, Caps>): String? =

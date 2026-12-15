@@ -501,6 +501,25 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     }
 
     private fun buildWalk(c: Caps) {
+        val colors = mutableListOf("Cor normal")
+        if (c.tonemapCurve) colors += "Plano (Log)"
+        val hdrOk = c.hlg10 && Caps.hevcMain10Supported()
+        if (hdrOk) colors += "HDR 10 bits"
+        if (settings.walkColor == 2 && !hdrOk) settings.walkColor = 0
+        val sel = when (settings.walkColor) { 1 -> colors.indexOf("Plano (Log)"); 2 -> colors.indexOf("HDR 10 bits"); else -> 0 }.coerceAtLeast(0)
+        panel.addView(HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(Ui.choice(this@MainActivity, colors, sel) { i ->
+                val wasHdr = settings.walkColor == 2
+                settings.walkColor = when (colors[i]) { "Plano (Log)" -> 1; "HDR 10 bits" -> 2; else -> 0 }
+                if (wasHdr || settings.walkColor == 2) engine.reconfigure() else engine.refresh()
+                buildPanel()
+            })
+        })
+        when (settings.walkColor) {
+            1 -> panel.addView(info("Plano (Log): sai cinza e sem contraste de propósito, para você dar a cor na edição."))
+            2 -> panel.addView(info("HDR 10 bits (HLG, HEVC): céu e sombra juntos, bilhões de cores. Fica lindo em telas HDR e no YouTube."))
+        }
         panel.addView(Ui.choice(this, listOf("Estável", "Gyroflow"), if (settings.walkGyroflow) 1 else 0) {
             settings.walkGyroflow = it == 1; engine.refresh(); buildPanel()
         })
@@ -557,7 +576,10 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         val isoList = Fmt.isoList(c.minIso, c.maxIso)
         panel.addView(Ui.slider(this, "ISO", isoList.size, isoList.indexOfFirst { it >= settings.astroIso }.coerceAtLeast(0),
             { p -> isoList[p].toString() }) { p -> settings.astroIso = isoList[p]; engine.refresh() })
+        val fast = useFastAstro()
         val frameOpts = when {
+            fast && settings.astroSub == AstroSub.RASTRO -> listOf(900, 1800, 2700, 3600, 5400, 7200)
+            fast -> listOf(90, 180, 270, 360, 540, 900, 1350, 1800, 2700)
             settings.astroSub == AstroSub.TIMELAPSE -> listOf(30, 60, 90, 120, 180, 240, 300, 450, 600, 900, 1800)
             settings.astroSub == AstroSub.RASTRO -> listOf(60, 120, 300, 600, 900, 1800, 2700, 3600)
             shortExp -> listOf(30, 60, 90, 120, 150, 180, 240, 300, 450, 600)
@@ -565,10 +587,17 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         }
         if (settings.astroFrames > frameOpts.last()) settings.astroFrames = frameOpts.last()
         if (shortExp && settings.astroSub == AstroSub.CEU && settings.astroFrames < 30) settings.astroFrames = 150
-        panel.addView(Ui.slider(this, "Fotos", frameOpts.size, frameOpts.indexOfFirst { it >= settings.astroFrames }.coerceAtLeast(0),
+        if (fast && settings.astroFrames < frameOpts.first()) settings.astroFrames = if (settings.astroSub == AstroSub.RASTRO) 2700 else 540
+        panel.addView(Ui.slider(this, if (fast) "Quadros" else "Fotos", frameOpts.size, frameOpts.indexOfFirst { it >= settings.astroFrames }.coerceAtLeast(0),
             { p -> frameOpts[p].toString() }) { p -> settings.astroFrames = frameOpts[p]; updateAstroTotal() })
+        if (shortExp && settings.astroSub != AstroSub.TIMELAPSE) {
+            panel.addView(Ui.row(this, Ui.toggle(this, "Fluxo contínuo (rápido)", settings.astroFast) {
+                settings.astroFast = it; buildPanel()
+            }))
+            if (fast) panel.addView(info("Sensor ligado direto, sem pausa entre os quadros; a cada ~3 s soma tudo e alinha as estrelas. Quase o dobro de luz."))
+        }
         val gapOpts = listOf(0f, 1f, 2f, 5f, 10f, 15f, 30f)
-        panel.addView(Ui.slider(this, "Intervalo", gapOpts.size, gapOpts.indexOf(settings.astroGapSec).coerceAtLeast(0),
+        if (!fast) panel.addView(Ui.slider(this, "Intervalo", gapOpts.size, gapOpts.indexOf(settings.astroGapSec).coerceAtLeast(0),
             { p -> "${gapOpts[p].toInt()} s" }) { p -> settings.astroGapSec = gapOpts[p]; updateAstroTotal() })
         panel.addView(astroTotal)
         updateAstroTotal()
@@ -606,7 +635,10 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private val astroTotal by lazy { info("") }
 
     private fun updateAstroTotal() {
-        val per = settings.astroExposureNs / 1e9 + settings.astroGapSec + 0.3 // + tempo de gravar cada foto
+        val c = engine.caps
+        val fast = c != null && settings.astroFast && settings.astroSub != AstroSub.TIMELAPSE && c.maxExposureNs < 2_000_000_000L
+        val expS = (if (c != null) minOf(settings.astroExposureNs, c.maxExposureNs) else settings.astroExposureNs) / 1e9
+        val per = if (fast) expS else expS + settings.astroGapSec + 0.3 // + tempo de gravar cada foto
         val total = (per * settings.astroFrames).toLong()
         val extra = if (settings.astroSub == AstroSub.TIMELAPSE)
             " → ${"%.1f".format(Locale.US, settings.astroFrames / 30f)} s de vídeo" else ""
@@ -672,12 +704,18 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         if (kindFor(mode) == SessionKind.VIDEO) { engine.toggleRecording(); return }
         withTimer {
             when {
-                mode == Mode.ASTRO -> startJob { jobs.astro(this) }
+                mode == Mode.ASTRO -> startJob { if (useFastAstro()) jobs.astroFast(this) else jobs.astro(this) }
                 mode == Mode.LUA -> startJob { jobs.moon(this) }
                 mode == Mode.PAISAGEM && settings.landHdr -> startJob { jobs.hdr(this) }
                 else -> { engine.captureSingle(); shutter.flash() }
             }
         }
+    }
+
+    /** Fluxo contínuo vale a pena quando a exposição por foto é curta (Edge 60 Pro: 1/3 s). */
+    private fun useFastAstro(): Boolean {
+        val c = engine.caps ?: return false
+        return settings.astroFast && settings.astroSub != AstroSub.TIMELAPSE && c.maxExposureNs < 2_000_000_000L
     }
 
     private fun startJob(block: () -> Unit) {

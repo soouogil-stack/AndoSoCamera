@@ -7,7 +7,10 @@ import android.media.ExifInterface
 import android.net.Uri
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.ceil
 import kotlin.math.max
 
 /** O que a interface mostra durante um trabalho longo. */
@@ -135,6 +138,108 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                     dng.close()
                 } catch (e: Exception) { AppLog.e("astro", "DNG", e) }
             } else null
+        )
+    }
+
+    /**
+     * Astro rápido: o sensor fica ligado direto (quadros de 1/3 s, sem pausa entre eles).
+     * A cada ~3 s de quadros, soma tudo numa sub-pilha e manda para o alinhamento das estrelas.
+     * Na mesma noite capta quase o dobro de luz do modo foto a foto.
+     */
+    fun astroFast(ui: JobUi) {
+        val c = engine.caps ?: return ui.done(null, "Câmera não está pronta")
+        val sub = if (s.astroSub == AstroSub.RASTRO) AstroSub.RASTRO else AstroSub.CEU
+        val n = s.astroFrames
+        val sample = if (s.astroHalfRes) 2 else 1
+        val expS = minOf(s.astroExposureNs, c.maxExposureNs) / 1e9
+        val perSub = maxOf(1, ceil(3.0 / expS).toInt())
+        val exif = CameraEngine.exifFromDegrees(engine.jpegOrientation())
+        val ys = c.yuvMaxSize()
+        val dark = DarkFrame.load(File(Storage.darkDir(ctx), DarkFrame.key(s.astroExposureNs, s.astroIso, ys.width / sample, ys.height / sample)))
+        val name = "ANDOSO_ASTRO_${Storage.stamp()}"
+        val t0 = System.currentTimeMillis()
+        val pool = ArrayBlockingQueue<YuvAccumulator>(2).apply { offer(YuvAccumulator(sample)); offer(YuvAccumulator(sample)) }
+        val current = AtomicReference<YuvAccumulator?>(null)
+        val pending = AtomicInteger(0)
+        val frames = AtomicInteger(0)
+        val dropped = AtomicInteger(0)
+        val subs = AtomicInteger(0)
+        var stacker: AstroStacker? = null
+        var trail: TrailStacker? = null
+        AppLog.i("astro", "rápido: ${sub.title} · $n quadros de ${Fmt.shutter(s.astroExposureNs)} · ISO ${s.astroIso} · " +
+            "$perSub quadros por sub-pilha · ${ys.width}x${ys.height}/$sample · dark ${if (dark != null) "sim" else "não"}")
+
+        fun submit(a: YuvAccumulator) {
+            pending.incrementAndGet()
+            subs.incrementAndGet()
+            engine.proc.execute {
+                try {
+                    guard(ui) {
+                        val (px, w, h) = a.toRgb()
+                        when (sub) {
+                            AstroSub.RASTRO -> {
+                                val tr = trail ?: TrailStacker(dark?.takeIf { it.w == w && it.h == h }, 1).also { trail = it }
+                                tr.addPixels(px, w, h)
+                                if (tr.added % 2 == 1) ui.preview(tr.preview())
+                            }
+                            else -> {
+                                val st = stacker ?: AstroStacker(exif, s.astroHorizon, dark?.takeIf { it.w == w && it.h == h }, 1).also { stacker = it }
+                                st.addPixels(px, w, h)
+                                ui.preview(st.preview())
+                                ui.progress("Quadros ${frames.get()}/$n · sub-pilhas ${st.added} (${st.rejected} rejeitadas) · ${st.lastInfo}")
+                            }
+                        }
+                    }
+                } finally {
+                    a.reset(); pool.offer(a); pending.decrementAndGet()
+                }
+            }
+        }
+
+        engine.startStream(
+            frames = n,
+            onImage = { img ->
+                var a = current.get()
+                if (a == null) {
+                    a = pool.poll()
+                    if (a == null) { dropped.incrementAndGet(); return@startStream }
+                    current.set(a)
+                }
+                a.add(img)
+                val f = frames.incrementAndGet()
+                if (a.count >= perSub) { current.set(null); submit(a) }
+                if (f % 3 == 0) ui.progress("Quadros $f/$n · ${Fmt.seconds((System.currentTimeMillis() - t0) / 1000)} · sub-pilhas ${subs.get()}" +
+                    (if (dropped.get() > 0) " · ${dropped.get()} descartados (processamento atrasado)" else ""))
+            },
+            onFinish = { count, cancelled ->
+                current.getAndSet(null)?.let { a -> if (a.count >= maxOf(2, perSub / 2)) submit(a) else { a.reset(); pool.offer(a) } }
+                engine.proc.execute {
+                    guard(ui) {
+                        if (count == 0) { ui.done(null, "Nenhum quadro captado."); return@guard }
+                        val suffix = if (cancelled) " (interrompido)" else ""
+                        AppLog.i("astro", "rápido terminou: $count quadros · ${subs.get()} sub-pilhas · ${dropped.get()} descartados · ${(System.currentTimeMillis() - t0) / 1000}s")
+                        when (sub) {
+                            AstroSub.RASTRO -> {
+                                val tr = trail ?: return@guard ui.done(null, "Nada para juntar")
+                                val bmp = tr.result() ?: return@guard ui.done(null, "Falha no rastro")
+                                val uri = Storage.saveBitmap(ctx, bmp, name + "_RASTRO", exif)
+                                ui.preview(Finishing.thumb(bmp)); bmp.recycle()
+                                ui.done(uri, "Rastro salvo: $count quadros$suffix")
+                            }
+                            else -> {
+                                ui.progress("Finalizando: removendo poluição luminosa e realçando…")
+                                val st = stacker ?: return@guard ui.done(null, "Nada para empilhar")
+                                val bmp = st.result(s.astroLightPollution, s.astroStretch)
+                                    ?: return@guard ui.done(null, "Falha ao montar a imagem")
+                                val uri = Storage.saveBitmap(ctx, bmp, name, exif)
+                                ui.preview(Finishing.thumb(bmp)); bmp.recycle()
+                                val total = "%.0f".format(Locale.US, count * expS)
+                                ui.done(uri, "Céu salvo: $count quadros (${total}s de luz) em ${st.added} sub-pilhas$suffix")
+                            }
+                        }
+                    }
+                }
+            }
         )
     }
 

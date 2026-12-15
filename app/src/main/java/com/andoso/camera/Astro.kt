@@ -30,19 +30,29 @@ class AstroStacker(
     private var sky: SkyRegion? = null
     private var ref: List<Star>? = null
 
+    private fun init(pw: Int, ph: Int) {
+        w = pw; h = ph
+        acc = IntArray(w * h * 3); cnt = ShortArray(w * h)
+        sky = SkyRegion(w, h, exifOrientation, horizon)
+    }
+
+    /** Foto JPEG (modo normal, uma foto por vez). */
     fun add(jpeg: ByteArray): Boolean {
         if (added >= MAX_FRAMES) return false
-        val t0 = System.currentTimeMillis()
         val bmp = ImageOps.decode(jpeg, sample) ?: run { rejected++; return false }
-        if (acc == null) {
-            w = bmp.width; h = bmp.height
-            acc = IntArray(w * h * 3); cnt = ShortArray(w * h); px = IntArray(w * h)
-            sky = SkyRegion(w, h, exifOrientation, horizon)
-        }
-        if (bmp.width != w || bmp.height != h) { bmp.recycle(); rejected++; return false }
-        val p = px!!
-        bmp.getPixels(p, 0, w, 0, 0, w, h)
+        val bw = bmp.width; val bh = bmp.height
+        val buf = px?.takeIf { it.size == bw * bh } ?: IntArray(bw * bh).also { px = it }
+        bmp.getPixels(buf, 0, bw, 0, 0, bw, bh)
         bmp.recycle()
+        return addPixels(buf, bw, bh)
+    }
+
+    /** Pixels já prontos (sub-pilha do fluxo contínuo). O vetor pode ser alterado aqui dentro. */
+    fun addPixels(p: IntArray, pw: Int, ph: Int): Boolean {
+        if (added >= MAX_FRAMES) return false
+        val t0 = System.currentTimeMillis()
+        if (acc == null) init(pw, ph)
+        if (pw != w || ph != h) { rejected++; return false }
         if (dark != null && dark.w == w && dark.h == h) dark.subtract(p)
         val hot = ImageOps.fixHotPixels(p, w, h)
         val sk = sky!!
@@ -150,7 +160,7 @@ class AstroStacker(
     fun result(lightPollution: Boolean, stretch: Boolean): Bitmap? {
         val a = acc ?: return null
         val n = cnt!!
-        val out = px!!
+        val out = px?.takeIf { it.size == w * h } ?: IntArray(w * h)
         for (i in 0 until w * h) {
             val cn = n[i].toInt()
             if (cn == 0) { out[i] = 0xFF000000.toInt(); continue }
@@ -176,13 +186,15 @@ class TrailStacker(private val dark: DarkFrame?, private val sample: Int) {
 
     fun add(jpeg: ByteArray): Boolean {
         val bmp = ImageOps.decode(jpeg, sample) ?: return false
-        if (out == null) {
-            w = bmp.width; h = bmp.height
-            out = IntArray(w * h); px = IntArray(w * h)
-        }
-        if (bmp.width != w || bmp.height != h) { bmp.recycle(); return false }
-        val p = px!!
-        bmp.getPixels(p, 0, w, 0, 0, w, h); bmp.recycle()
+        val bw = bmp.width; val bh = bmp.height
+        val buf = px?.takeIf { it.size == bw * bh } ?: IntArray(bw * bh).also { px = it }
+        bmp.getPixels(buf, 0, bw, 0, 0, bw, bh); bmp.recycle()
+        return addPixels(buf, bw, bh)
+    }
+
+    fun addPixels(p: IntArray, pw: Int, ph: Int): Boolean {
+        if (out == null) { w = pw; h = ph; out = IntArray(w * h) }
+        if (pw != w || ph != h) return false
         if (dark != null && dark.w == w && dark.h == h) dark.subtract(p)
         ImageOps.fixHotPixels(p, w, h)
         val o = out!!
