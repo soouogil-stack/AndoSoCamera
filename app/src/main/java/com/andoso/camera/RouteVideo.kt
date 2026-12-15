@@ -591,7 +591,7 @@ object RouteVideo {
             val cam = camFor(pose, scene, w, h, fovY)
             val ahead = follow * 0.9f
             val params = GlRenderer.FrameParams(cam.vp, cam.eye, skyTop, horizon,
-                pose.dist * 1.6f, pose.dist * 6.5f, d, pose.dist * 0.0042f, (5f + scene.cell.toFloat() * 0.1f) * EXAG,
+                pose.dist * 1.6f, pose.dist * 6.5f, d, pose.dist * 0.0075f, (5f + scene.cell.toFloat() * 0.1f) * EXAG,
                 detailOn = followK, lookX = plan.xAt(d) + sin(heading) * ahead, lookZ = plan.zAt(d) - cos(heading) * ahead)
             if (flat != null) {
                 flat.prepare(plan, d)
@@ -626,11 +626,11 @@ object RouteVideo {
         sb.append("Relevo: ${if (scene.hasDem) "OK" else "FALTOU (terreno plano)"} · altitudes ${scene.minH.toInt()}–${scene.maxH.toInt()} m · grade ${scene.gw}x${scene.gh} · textura ${scene.texture.width}x${scene.texture.height}\n")
         val st = TrackStats().apply { pts.forEach { add(it) } }
         val plan = RoutePlan.build(pts, scene, st.distance, st.movingMs) ?: return sb.append("Rota de teste falhou\n").toString()
-        val o = VideoOptions().apply { durationSec = 12; this.style = style }
+        val o = VideoOptions().apply { durationSec = 25; this.style = style }
         val detail = if (style == MapStyle.SATELITE_HD) DetailMap(ctx, scene).also { it.prefetch(plan, cancel) { t, f -> progress(t, 0.5f + f * 0.1f) } } else null
         sb.append("Mapa: ${style.title}\n")
         val day = DiaryDay(File(ctx.cacheDir, "teste")).apply { journey = "Teste"; number = 0; startMs = now }
-        val res = renderOne(ctx, day, VideoPreset.WHATSAPP, 720, 1280, 6_000_000, 12f, scene, plan, emptyList(), Triple(0, 0, 0), o,
+        val res = renderOne(ctx, day, VideoPreset.WHATSAPP, 720, 1280, 6_000_000, 25f, scene, plan, emptyList(), Triple(0, 0, 0), o,
             "ANDOSO_TESTE_3D_${Storage.stamp()}", cancel, detail) { f, t -> progress("Vídeo de teste: $t", 0.6f + f * 0.4f) }
         scene.texture.recycle()
         detail?.let { sb.append("Satélite HD: ${it.builds} janelas, ${it.missing} partes faltando na última\n"); it.release() }
@@ -698,9 +698,10 @@ private class OverlayPainter(
         if (proj(mx, scene.heightAt(mx.toDouble(), mz.toDouble()) * ex, mz, pt)) {
             val pulse = 1f + 0.12f * sin(t * 5f)
             p.style = Paint.Style.FILL
-            p.color = Color.argb(70, 0, 0, 0); c.drawCircle(pt[0], pt[1] + 4 * s, 30 * s, p)
-            p.color = Color.WHITE; c.drawCircle(pt[0], pt[1], 26 * s * pulse, p)
-            p.color = gold; c.drawCircle(pt[0], pt[1], 17 * s * pulse, p)
+            p.color = Color.argb(60, 224, 163, 58); c.drawCircle(pt[0], pt[1], 52 * s * pulse, p)
+            p.color = Color.argb(90, 0, 0, 0); c.drawCircle(pt[0], pt[1] + 5 * s, 34 * s, p)
+            p.color = Color.WHITE; c.drawCircle(pt[0], pt[1], 31 * s, p)
+            p.color = gold; c.drawCircle(pt[0], pt[1], 21 * s, p)
         }
         val outroK = if (t > flyEnd + 0.6f) min(1f, (t - flyEnd - 0.6f) / 0.6f) else 0f
         if (o.showStats && outroK < 1f) stats(d, 1f - outroK)

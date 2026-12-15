@@ -384,13 +384,13 @@ void main(){
   if (uGlow > 0.5) {
     bool dn = vDist <= uProgress;
     float g = (1.0 - e) * (1.0 - e);
-    o = vec4(dn ? vec3(1.0, 0.78, 0.35) : vec3(1.0), g * (dn ? 0.42 : 0.14));
+    o = vec4(dn ? vec3(1.0, 0.80, 0.38) : vec3(1.0), g * (dn ? 0.6 : 0.22));
     return;
   }
   bool done = vDist <= uProgress;
-  vec3 inner = done ? vec3(0.878, 0.639, 0.227) : vec3(1.0, 1.0, 1.0);
+  vec3 inner = done ? vec3(1.0, 0.72, 0.22) : vec3(1.0, 1.0, 1.0);
   vec3 border = done ? vec3(0.16, 0.11, 0.06) : vec3(0.25, 0.25, 0.25);
-  float a = done ? 1.0 : 0.72;
+  float a = done ? 1.0 : 0.85;
   vec3 c = e > 0.62 ? border : inner;
   float edgeA = 1.0 - smoothstep(0.86, 1.0, e);
   o = vec4(c, a * edgeA);
