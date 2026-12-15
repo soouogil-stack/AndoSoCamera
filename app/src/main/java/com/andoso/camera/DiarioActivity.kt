@@ -148,6 +148,18 @@ class DiarioActivity : Activity() {
         } else prep.addView(p("✓ Bateria sem restrições: o GPS pode gravar com a tela apagada."))
         content.addView(prep)
 
+        content.addView(h2("Linha da rota no vídeo"))
+        val lc = card()
+        val prefs = getSharedPreferences("ando", MODE_PRIVATE)
+        lc.addView(p("Cor da linha (vale para os vídeos e para o teste 3D do Diagnóstico):"))
+        lc.addView(scrollRow(Ui.choice(this, LINE_COLORS.map { it.first }, prefs.getInt("cor_linha", 0).coerceIn(0, LINE_COLORS.size - 1)) {
+            prefs.edit().putInt("cor_linha", it).apply()
+        }))
+        lc.addView(Ui.toggle(this, "Mostrar o caminho que falta (linha clara à frente)", prefs.getBoolean("mostrar_falta", false)) {
+            prefs.edit().putBoolean("mostrar_falta", it).apply()
+        })
+        content.addView(lc)
+
         content.addView(h2("Assinatura nas fotos"))
         val sig = card()
         sig.addView(p("Cria uma cópia da foto com ${Selos.HANDLE}, dia, km e cidade (em DCIM/AndoSo/Assinadas). A original fica limpa."))
