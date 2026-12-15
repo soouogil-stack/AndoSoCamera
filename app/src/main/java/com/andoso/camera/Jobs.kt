@@ -73,7 +73,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                             when (sub) {
                                 AstroSub.CEU -> stacker = AstroStacker(exif, s.astroHorizon, dark, sample)
                                 AstroSub.RASTRO -> trail = TrailStacker(dark, sample)
-                                AstroSub.TIMELAPSE -> {}
+                                AstroSub.TIMELAPSE, AstroSub.METEOROS -> {}
                             }
                         }
                         when (sub) {
@@ -87,7 +87,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                                 if (idx % 3 == 0) ui.preview(tr.preview())
                                 ui.progress("Rastro: ${tr.added} fotos (${Fmt.seconds((System.currentTimeMillis() - t0) / 1000)})")
                             }
-                            AstroSub.TIMELAPSE -> {
+                            AstroSub.TIMELAPSE, AstroSub.METEOROS -> {
                                 if (idx % 5 == 0) ImageOps.decode(bytes, 8)?.let { ui.preview(Finishing.thumb(it)) }
                                 ui.progress("Céu em vídeo: quadro ${idx + 1} de $n")
                             }
@@ -119,7 +119,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                                 ui.preview(Finishing.thumb(bmp)); bmp.recycle()
                                 ui.done(uri, "Rastro de estrelas salvo ($completed fotos)$suffix")
                             }
-                            AstroSub.TIMELAPSE -> {
+                            AstroSub.TIMELAPSE, AstroSub.METEOROS -> {
                                 val files = dir.listFiles { f -> f.name.endsWith(".jpg") }?.sortedBy { it.name } ?: emptyList()
                                 val uri = FrameVideoEncoder.encode(ctx, files, name + "_CEU", 30, s.astroTrailTail) { i, tot ->
                                     ui.progress("Montando o vídeo: $i/$tot")

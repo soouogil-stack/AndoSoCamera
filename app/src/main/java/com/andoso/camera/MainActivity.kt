@@ -123,6 +123,10 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     override fun onResume() {
         super.onResume()
+        if (Diario.pendingStampPhoto && (mode != Mode.AUTO || settings.autoVideo)) {
+            settings.autoVideo = false
+            if (started) setMode(Mode.AUTO) else mode = Mode.AUTO
+        }
         orientationListener.enable()
         if (hasCameraPermission()) startCamera()
         main.post(statusTick)
@@ -228,13 +232,14 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         val gridBtn = Ui.toggle(this, "Grade", settings.grid) { settings.grid = it; overlay.grid = it; overlay.invalidate() }
         val redBtn = Ui.toggle(this, "Noite", settings.redMode) { setRedMode(it) }
         val setBtn = Ui.chip(this, "Ajustes") { showSettings() }
+        val diaryBtn = Ui.chip(this, "Diário") { openDiary() }
         statusText.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         liveText = Ui.text(this, "", 12f, Ui.ACCENT)
         topBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0x66000000)
             setPadding(dp(10), dp(4), dp(10), dp(4))
-            addView(Ui.row(this@MainActivity, statusText, gridBtn, redBtn, setBtn))
+            addView(Ui.row(this@MainActivity, statusText, gridBtn, redBtn, diaryBtn, setBtn))
             addView(liveText)
         }
         root.addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
@@ -412,7 +417,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         panel.removeAllViews()
         val c = engine.caps
         overlay.histogram = null; overlay.mask = null
-        overlay.showHorizon = mode == Mode.ASTRO && settings.astroSub == AstroSub.CEU
+        overlay.showHorizon = mode == Mode.ASTRO && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.METEOROS)
         overlay.horizon = settings.astroHorizon
         overlay.levelDeg = null
         overlay.invalidate()
@@ -561,6 +566,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             if (settings.astroSub == AstroSub.RASTRO && settings.astroFrames < 60) settings.astroFrames = 600
             buildPanel()
         })
+        if (settings.astroSub == AstroSub.METEOROS) { buildMeteors(c); return }
         val pw = c.jpegSize().width / (if (settings.astroHalfRes) 2 else 1)
         val npf = c.npfSeconds(pw, engine.currentZoom())
         val shortExp = c.maxExposureNs < 2_000_000_000L
@@ -634,6 +640,32 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     private val astroTotal by lazy { info("") }
 
+    /** Caçador de meteoros: sensor ligado direto, cada risco novo no céu vira foto. */
+    private fun buildMeteors(c: Caps) {
+        panel.addView(info("Aponte para o céu escuro (lente 0.5x), apoie bem o celular e deixe rodando. " +
+            "Cada meteoro é salvo na hora; no fim sai uma imagem com todos juntos. Aviões e satélites são ignorados."))
+        val all = Fmt.shutterList(c.minExposureNs, c.maxExposureNs)
+        val shList = all.filter { it >= 100_000_000L }.ifEmpty { all.takeLast(4) }
+        if (settings.astroExposureNs > c.maxExposureNs) settings.astroExposureNs = shList.last()
+        panel.addView(Ui.slider(this, "Exposição", shList.size, shList.indexOfFirst { it >= settings.astroExposureNs }.coerceAtLeast(0),
+            { p -> Fmt.shutter(shList[p]) }) { p -> settings.astroExposureNs = shList[p]; engine.refresh() })
+        val isoList = Fmt.isoList(c.minIso, c.maxIso)
+        panel.addView(Ui.slider(this, "ISO", isoList.size, isoList.indexOfFirst { it >= settings.astroIso }.coerceAtLeast(0),
+            { p -> isoList[p].toString() }) { p -> settings.astroIso = isoList[p]; engine.refresh() })
+        val mins = listOf(15, 30, 60, 120, 180, 0)
+        panel.addView(Ui.row(this, info("Tempo:"), Ui.choice(this, mins.map { if (it == 0) "Até parar" else if (it < 60) "${it}min" else "${it / 60}h" },
+            mins.indexOf(settings.meteorMinutes).coerceAtLeast(2)) { settings.meteorMinutes = mins[it] }))
+        panel.addView(Ui.row(this, info("Sensibilidade:"), Ui.choice(this, listOf("Baixa", "Média", "Alta"), settings.meteorSens) { settings.meteorSens = it }))
+        panel.addView(Ui.slider(this, "Horizonte", 21, (settings.astroHorizon * 20).roundToInt(),
+            { p -> if (p == 20) "só céu" else "${p * 5}% céu" }) { p ->
+            settings.astroHorizon = p / 20f; overlay.horizon = settings.astroHorizon; overlay.invalidate()
+        })
+        panel.addView(focusCalRow(c))
+        panel.addView(Ui.row(this, Ui.toggle(this, "Lupa de foco", engine.focusLoupe) { engine.focusLoupe = it; engine.refresh() }))
+        panel.addView(timerChoice())
+        panel.addView(info("Sugestão: ${Fmt.shutter(c.maxExposureNs)} e ISO 3200–6400. Melhores noites: Perseidas (agosto), Oriônidas (outubro), Gemínidas (dezembro)."))
+    }
+
     private fun updateAstroTotal() {
         val c = engine.caps
         val fast = c != null && settings.astroFast && settings.astroSub != AstroSub.TIMELAPSE && c.maxExposureNs < 2_000_000_000L
@@ -704,10 +736,14 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         if (kindFor(mode) == SessionKind.VIDEO) { engine.toggleRecording(); return }
         withTimer {
             when {
+                mode == Mode.ASTRO && settings.astroSub == AstroSub.METEOROS -> startJob {
+                    val secs = if (settings.meteorMinutes == 0) 12 * 3600 else settings.meteorMinutes * 60
+                    MeteorHunter(this, engine, this).run(secs, settings.meteorSens)
+                }
                 mode == Mode.ASTRO -> startJob { if (useFastAstro()) jobs.astroFast(this) else jobs.astro(this) }
                 mode == Mode.LUA -> startJob { jobs.moon(this) }
                 mode == Mode.PAISAGEM && settings.landHdr -> startJob { jobs.hdr(this) }
-                else -> { engine.captureSingle(); shutter.flash() }
+                else -> { stampShot = Diario.pendingStampPhoto; engine.captureSingle(); shutter.flash() }
             }
         }
     }
@@ -715,7 +751,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     /** Fluxo contínuo vale a pena quando a exposição por foto é curta (Edge 60 Pro: 1/3 s). */
     private fun useFastAstro(): Boolean {
         val c = engine.caps ?: return false
-        return settings.astroFast && settings.astroSub != AstroSub.TIMELAPSE && c.maxExposureNs < 2_000_000_000L
+        return settings.astroFast && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.RASTRO) && c.maxExposureNs < 2_000_000_000L
     }
 
     private fun startJob(block: () -> Unit) {
@@ -781,7 +817,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     override fun onSaved(uri: Uri?, message: String) {
         runOnUiThread {
-            toast(message)
+            toast(if (stampShot) "Carimbo registrado no Diário" else message)
+            stampShot = false
             AppLog.i("salvo", message)
             if (uri != null) { lastUri = uri; loadThumb(uri) }
         }
@@ -835,7 +872,9 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                 if (mode == Mode.TIMELAPSE) (50_000_000 / 30.0 * (1 / settings.tlIntervalSec)).toInt().coerceAtLeast(1_000_000)
                 else if (settings.walkUhd && mode == Mode.CAMINHADA) 50_000_000 else 20_000_000
             } else null
-            statusText.text = Status.line(s, bitrate)
+            val diary = if (TrackService.running) Diario.liveStats?.let { "● ${Geo.km(it.distance)} km · " } ?: "● GPS · " else ""
+            statusText.text = diary + Status.line(s, bitrate)
+            if (Diario.pendingStampPhoto && !engine.recording) liveText.text = "📍 Fotografe o carimbo da credencial"
             main.postDelayed(this, 3000)
         }
     }
@@ -911,16 +950,17 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     // ------------------------------------------------------------------ ajustes e diagnóstico
 
     private fun showSettings() {
-        val items = arrayOf("Ícone do app", "Diagnóstico e relatório", "Informações da câmera", "Instagram @a.n.d.o_so", "Sobre")
+        val items = arrayOf("Diário do Peregrino", "Ícone do app", "Diagnóstico e relatório", "Informações da câmera", "Instagram @a.n.d.o_so", "Sobre")
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Ajustes")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> chooseIcon()
-                    1 -> showDiagnostics()
-                    2 -> showCameraInfo()
-                    3 -> openInstagram()
-                    4 -> showAbout()
+                    0 -> openDiary()
+                    1 -> chooseIcon()
+                    2 -> showDiagnostics()
+                    3 -> showCameraInfo()
+                    4 -> openInstagram()
+                    5 -> showAbout()
                 }
             }.show()
     }
@@ -954,7 +994,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             .setTitle("Ando Só Câmera")
             .setMessage("A câmera do peregrino: fotografa o caminho de dia, o céu à noite e conta a jornada no fim.\n\n" +
                 "Feito sob medida para o Motorola Edge 60 Pro.\nFotos e vídeos: DCIM/AndoSo · Giroscópio e relatórios: Download/AndoSo\n\n" +
-                "Siga a jornada no Instagram: @a.n.d.o_so\n\nEtapa 1")
+                "Siga a jornada no Instagram: @a.n.d.o_so\n\nEtapa 2: Diário do Peregrino, vídeo do trajeto em 3D, assinatura e caçador de meteoros.\n\n" +
+                "${Tiles.CREDIT_DEM}\n${Tiles.CREDIT_SAT}")
             .setPositiveButton("OK", null)
             .setNeutralButton("Abrir Instagram") { _, _ -> openInstagram() }
             .show()
@@ -980,9 +1021,65 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             .setTitle("Diagnóstico")
             .setView(scroll)
             .setPositiveButton("Enviar relatório") { _, _ -> shareReport(report) }
-            .setNeutralButton("Teste de exposição") { _, _ -> runExposureTest() }
-            .setNegativeButton("Testar lentes") { _, _ -> testLenses() }
+            .setNeutralButton("Testes…") { _, _ -> chooseTest() }
+            .setNegativeButton("Fechar", null)
             .show()
+    }
+
+    private fun chooseTest() {
+        val items = arrayOf("Testar GPS (30 s)", "Testar mapa (download)", "Testar vídeo 3D (8 s)", "Teste de exposição", "Testar lentes")
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Testes")
+            .setItems(items) { _, w ->
+                when (w) {
+                    0 -> runAsyncTest("Teste do GPS", "Procurando satélites… (30 s, de preferência ao ar livre)") { done -> Diagnostics.testGps(this, done) }
+                    1 -> runAsyncTest("Teste do mapa", "Baixando um pedaço do relevo e do satélite…") { done ->
+                        Thread {
+                            val ll = testLocation()
+                            done(try { Tiles.selfTest(this, ll.first, ll.second) } catch (e: Exception) { "Erro: ${e.message}" })
+                        }.start()
+                    }
+                    2 -> runAsyncTest("Teste do vídeo 3D", "Gerando um vídeo de 8 s em volta de onde você está…") { done ->
+                        Thread {
+                            val ll = testLocation()
+                            done(try { RouteVideo.selfTest(this, ll.first, ll.second, java.util.concurrent.atomic.AtomicBoolean(false)) { t, _ -> runOnUiThread { jobText.text = t } } }
+                                 catch (e: Throwable) { AppLog.e("teste", "vídeo 3D", e); "Erro: ${e.javaClass.simpleName}: ${e.message}" })
+                        }.start()
+                    }
+                    3 -> runExposureTest()
+                    4 -> testLenses()
+                }
+            }.show()
+    }
+
+    /** Onde fazer os testes de mapa: a última posição do GPS ou, sem ela, o início do ramal Franca. */
+    private fun testLocation(): Pair<Double, Double> {
+        Diario.lastLocation?.let { return Pair(it.latitude, it.longitude) }
+        try {
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                val lm = getSystemService(android.location.LocationManager::class.java)
+                val l = listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER)
+                    .mapNotNull { lm.getLastKnownLocation(it) }.maxByOrNull { it.time }
+                if (l != null) return Pair(l.latitude, l.longitude)
+            }
+        } catch (_: SecurityException) {}
+        return Pair(-20.5386, -47.4008)   // Franca/SP
+    }
+
+    private fun runAsyncTest(title: String, wait: String, test: ((String) -> Unit) -> Unit) {
+        jobImage.setImageDrawable(null)
+        jobText.text = wait
+        jobBox.visibility = View.VISIBLE
+        AppLog.i("teste", "$title: começou")
+        test { result ->
+            AppLog.i("teste", "$title: " + result.replace('\n', ' '))
+            runOnUiThread {
+                jobBox.visibility = View.GONE
+                AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle(title).setMessage(result + "\n\n(O resultado já foi para o relatório.)")
+                    .setPositiveButton("OK", null).show()
+            }
+        }
     }
 
     private fun shareReport(report: String) {
@@ -1058,6 +1155,13 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     }
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    private fun openDiary() {
+        if (engine.recording || engine.busy) { toast("Termine a gravação ou a captura antes"); return }
+        startActivity(Intent(this, DiarioActivity::class.java))
+    }
+
+    private var stampShot = false
 }
 
 /** ScrollView com altura máxima (o painel do modo não cobre o visor inteiro). */

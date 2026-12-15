@@ -47,6 +47,20 @@ object Diagnostics {
             }
         }
 
+        sb.append("\n--- Etapa 2: Diário, mapa e vídeo ---\n")
+        try {
+            fun perm(p: String) = if (ctx.checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED) "sim" else "não"
+            sb.append("Permissões: localização ${perm(android.Manifest.permission.ACCESS_FINE_LOCATION)} · notificações ${perm(android.Manifest.permission.POST_NOTIFICATIONS)} · " +
+                "fotos de outros apps ${perm(android.Manifest.permission.READ_MEDIA_IMAGES)}\n")
+            val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+            sb.append("Bateria sem restrições: ${if (pm.isIgnoringBatteryOptimizations(ctx.packageName)) "sim" else "NÃO (o GPS pode parar com a tela apagada)"}\n")
+            val lm = ctx.getSystemService(android.location.LocationManager::class.java)
+            sb.append("GPS ligado no celular: ${lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)} · serviço do Diário rodando: ${TrackService.running}\n")
+            sb.append("Assinatura nas fotos: ${listOf("desligada", "durante o Diário", "sempre")[Selos.signatureMode(ctx).coerceIn(0, 2)]}\n")
+            sb.append(Tiles.cacheSummary(ctx)).append('\n')
+            sb.append(Diario.diagnostics(ctx))
+        } catch (e: Exception) { sb.append("erro ao montar esta parte: ${e.message}\n") }
+
         sb.append("\n--- Registro recente ---\n").append(AppLog.recent(250)).append("\n")
         AppLog.lastCrash(ctx)?.let { sb.append("\n--- ÚLTIMA FALHA ---\n").append(it.readText().take(12_000)).append("\n") }
         return sb.toString()
@@ -109,6 +123,55 @@ object Diagnostics {
         CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_STREAM_USE_CASE -> "casos de uso"
         CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_COLOR_SPACE_PROFILES -> "perfis de cor"
         else -> "cap$c"
+    }
+
+    /** Teste do GPS: liga por 30 s e conta tempo até achar a posição, precisão e satélites. */
+    @Suppress("MissingPermission")
+    fun testGps(ctx: Context, done: (String) -> Unit) {
+        if (ctx.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            done("Sem permissão de localização. Abra o Diário e toque em Iniciar dia (ele pede a permissão)."); return
+        }
+        val lm = ctx.getSystemService(android.location.LocationManager::class.java)
+        val th = android.os.HandlerThread("teste-gps").apply { start() }
+        val h = android.os.Handler(th.looper)
+        val t0 = SystemClock.elapsedRealtime()
+        var first = -1L; var fixes = 0; var best = Float.MAX_VALUE; var last: android.location.Location? = null
+        var sats = 0; var used = 0
+        val l = object : android.location.LocationListener {
+            override fun onLocationChanged(loc: android.location.Location) {
+                if (first < 0) first = SystemClock.elapsedRealtime() - t0
+                fixes++; best = minOf(best, loc.accuracy); last = loc
+                if (loc.accuracy < 60f) Diario.lastLocation = loc
+            }
+            override fun onProviderDisabled(provider: String) {}
+            override fun onProviderEnabled(provider: String) {}
+        }
+        val g = object : android.location.GnssStatus.Callback() {
+            override fun onSatelliteStatusChanged(st: android.location.GnssStatus) {
+                sats = st.satelliteCount; var u = 0
+                for (i in 0 until st.satelliteCount) if (st.usedInFix(i)) u++
+                used = u
+            }
+        }
+        val gpsOn = lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)
+        try {
+            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000L, 0f, l, th.looper)
+            lm.registerGnssStatusCallback(g, h)
+        } catch (e: Exception) { th.quitSafely(); done("Erro ao ligar o GPS: ${e.message}"); return }
+        h.postDelayed({
+            try { lm.removeUpdates(l); lm.unregisterGnssStatusCallback(g) } catch (_: Exception) {}
+            th.quitSafely()
+            val loc = last
+            done(buildString {
+                append("GPS ligado no celular: ${if (gpsOn) "sim" else "NÃO"}\n")
+                append("Primeira posição: ${if (first < 0) "não achou em 30 s" else "${first / 1000.0} s"}\n")
+                append("Posições recebidas: $fixes · melhor precisão: ${if (best == Float.MAX_VALUE) "-" else "${best.toInt()} m"}\n")
+                append("Satélites: $used usados de $sats vistos\n")
+                if (loc != null) append(String.format(Locale.US, "Última: %.5f, %.5f · altitude %.0f m · velocidade %.1f m/s\n",
+                    loc.latitude, loc.longitude, loc.altitude, loc.speed))
+                if (fixes == 0) append("Dica: teste ao ar livre; dentro de casa o GPS demora ou não acha.\n")
+            })
+        }, 30_000)
     }
 
     /** Teste: pede a exposição máxima e mede quanto tempo o sensor levou de verdade. */

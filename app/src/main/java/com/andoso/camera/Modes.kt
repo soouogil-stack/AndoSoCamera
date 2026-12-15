@@ -20,7 +20,8 @@ enum class Mode(val title: String, val session: SessionKind) {
 enum class AstroSub(val title: String) {
     CEU("Céu"),          // empilhamento com alinhamento das estrelas
     RASTRO("Rastro"),    // rastro de estrelas (clarear)
-    TIMELAPSE("Céu em vídeo") // timelapse do céu, com ou sem cauda
+    TIMELAPSE("Céu em vídeo"), // timelapse do céu, com ou sem cauda
+    METEOROS("Meteoros")       // caçador de meteoros (fluxo contínuo + detecção de riscos)
 }
 
 /** Presets de balanço de branco (mais confiáveis que Kelvin "chutado"). */
@@ -79,6 +80,8 @@ class Settings {
     var astroWb = WbPreset.NOITE
     var astroNoiseReductionOff = true
     var astroFast = true          // fluxo contínuo (sem tempo morto entre fotos)
+    var meteorMinutes = 60        // 0 = até tocar em parar
+    var meteorSens = 1            // 0 baixa · 1 média · 2 alta
 
     // Lua
     var moonFrames = 30

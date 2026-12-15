@@ -14,8 +14,17 @@ App de câmera Android feito sob medida para o **Motorola Edge 60 Pro**.
 - **Lua** – teleobjetiva, exposição manual e *lucky imaging*.
 - Painel de trilha (bateria, temperatura, espaço), tela vermelha noturna e botões de volume como disparador.
 
+## Etapa 2
+- **Diário do Peregrino** – grava a trilha do dia pelo GPS em segundo plano (celular no bolso), com pausa automática; carimbos da credencial (foto ou carimbo digital); exporta GPX.
+- **Vídeo do trajeto** – voo 3D sobre o relevo real seguindo a trilha, fotos abrindo onde foram tiradas, números ao vivo, perfil de altitude e resumo do dia; modelos para Reels, feed, TikTok/Shorts, YouTube (até 4K) e WhatsApp; música opcional; mapa offline.
+- **Assinatura** – cópia da foto com @a.n.d.o_so, dia, km e cidade; as fotos levam a posição do GPS.
+- **Caçador de meteoros** – sensor ligado direto, salva cada meteoro e monta uma imagem com todos.
+- Diagnóstico com testes de GPS, mapa e vídeo 3D.
+
+Mapas: relevo [Terrain Tiles](https://registry.opendata.aws/terrain-tiles) (Mapzen/AWS; SRTM e GMTED2010, USGS) ·
+satélite Sentinel-2 cloudless (https://s2maps.eu, EOX IT Services GmbH, dados Copernicus Sentinel modificados), uso pessoal.
+
 ## Etapas seguintes
-- **Etapa 2:** Diário do Peregrino (GPS, carimbos da credencial, vídeo da rota, assinatura) e Caçador de meteoros.
 - **Etapa 3:** Céu com nomes (inclusive constelações indígenas), planejador e integração com o Ando Só Player.
 
 ## Compilar

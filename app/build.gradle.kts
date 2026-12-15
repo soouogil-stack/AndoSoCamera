@@ -11,8 +11,8 @@ android {
         applicationId = "com.andoso.camera"
         minSdk = 30
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.4-etapa1"
+        versionCode = 7
+        versionName = "2.0-etapa2"
     }
 
     // Duas versões: a normal e a "Motorola", que usa o nome de pacote com.motorola.camera3.
@@ -31,11 +31,20 @@ android {
         }
     }
 
+    // Chave fixa: cada build novo instala por cima do anterior (sem desinstalar e sem perder o Diário)
+    signingConfigs {
+        create("andoso") {
+            storeFile = file("andoso.keystore")
+            storePassword = "andosocamera"
+            keyAlias = "andoso"
+            keyPassword = "andosocamera"
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
-            // Assinado com a chave de debug para facilitar a instalação pessoal
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("andoso")
         }
     }
 

@@ -17,6 +17,7 @@ object AppLog {
     private val fmt = SimpleDateFormat("dd/MM HH:mm:ss.SSS", Locale.US)
 
     fun init(ctx: Context) {
+        if (file != null) return
         val f = File(ctx.filesDir, "registro.txt")
         if (f.exists() && f.length() > 400_000) f.writeText(f.readLines().takeLast(800).joinToString("\n") + "\n")
         file = f

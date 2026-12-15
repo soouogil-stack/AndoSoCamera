@@ -1,0 +1,151 @@
+package com.andoso.camera
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Tiles de mapa guardados no celular (para funcionar sem sinal na trilha).
+ * - Relevo: Terrain Tiles (formato Terrarium) do programa de dados abertos da AWS.
+ * - Satélite: Sentinel-2 cloudless (EOX), uso pessoal/não comercial.
+ */
+object Tiles {
+    enum class Source(val dir: String, val ext: String, val maxZoom: Int) {
+        DEM("relevo", "png", 15),
+        SAT("satelite", "jpg", 14);
+
+        fun url(z: Int, x: Int, y: Int): String = when (this) {
+            DEM -> "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/$z/$x/$y.png"
+            SAT -> "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2024_3857/default/g/$z/$y/$x.jpg"
+        }
+    }
+
+    const val CREDIT_DEM = "Relevo: Terrain Tiles (Mapzen/AWS) · SRTM e GMTED2010 (USGS)"
+    const val CREDIT_SAT = "Satélite: Sentinel-2 cloudless 2024 · s2maps.eu · EOX IT Services GmbH (dados Copernicus Sentinel 2024 modificados)"
+
+    private const val UA = "AndoSoCamera/2.0 (Android; app pessoal)"
+
+    fun root(ctx: Context) = File(ctx.filesDir, "mapas")
+
+    fun file(ctx: Context, s: Source, z: Int, x: Int, y: Int) = File(root(ctx), "${s.dir}/$z/$x/$y.${s.ext}")
+
+    fun online(ctx: Context): Boolean = try {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
+    } catch (_: Exception) { false }
+
+    /** Baixa um tile (se ainda não estiver guardado). Devolve true se o arquivo existe no fim. */
+    fun fetch(ctx: Context, s: Source, z: Int, x: Int, y: Int): Boolean {
+        val f = file(ctx, s, z, x, y)
+        if (f.exists() && f.length() > 0) return true
+        f.parentFile?.mkdirs()
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = URL(s.url(z, x, y)).openConnection() as HttpURLConnection
+            conn.connectTimeout = 15_000; conn.readTimeout = 20_000
+            conn.setRequestProperty("User-Agent", UA)
+            if (conn.responseCode != 200) { AppLog.i("mapa", "${s.dir} $z/$x/$y → HTTP ${conn.responseCode}"); return false }
+            val tmp = File(f.path + ".tmp")
+            conn.inputStream.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
+            tmp.renameTo(f)
+        } catch (e: Exception) {
+            false
+        } finally { conn?.disconnect() }
+    }
+
+    /** Garante uma lista de tiles, baixando em paralelo os que faltam. Devolve quantos ficaram faltando. */
+    fun ensure(ctx: Context, s: Source, tiles: List<Triple<Int, Int, Int>>, cancel: AtomicBoolean,
+               progress: (Int, Int) -> Unit): Int {
+        val missing = tiles.filter { (z, x, y) -> !file(ctx, s, z, x, y).exists() }
+        if (missing.isEmpty()) return 0
+        if (!online(ctx)) return missing.size
+        val pool = Executors.newFixedThreadPool(6)
+        val done = AtomicInteger(0); val failed = AtomicInteger(0)
+        for ((z, x, y) in missing) pool.execute {
+            if (!cancel.get()) { if (!fetch(ctx, s, z, x, y)) failed.incrementAndGet() }
+            progress(done.incrementAndGet(), missing.size)
+        }
+        pool.shutdown()
+        pool.awaitTermination(30, TimeUnit.MINUTES)
+        return failed.get() + if (cancel.get()) missing.size - done.get() else 0
+    }
+
+    fun decode(ctx: Context, s: Source, z: Int, x: Int, y: Int): Bitmap? {
+        val f = file(ctx, s, z, x, y)
+        if (!f.exists()) return null
+        return try { BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888; inPremultiplied = false }) }
+        catch (_: Exception) { null }
+    }
+
+    /** Baixa relevo e satélite em volta de um ponto (antes da caminhada, com Wi-Fi). */
+    fun downloadRegion(ctx: Context, lat: Double, lon: Double, radiusM: Double, cancel: AtomicBoolean,
+                       progress: (String, Float) -> Unit): String {
+        if (!online(ctx)) return "Sem internet agora. Conecte no Wi-Fi e tente de novo."
+        val jobs = listOf(
+            Triple(Source.DEM, 12, radiusM), Triple(Source.DEM, 13, radiusM * 0.6),
+            Triple(Source.SAT, 13, radiusM), Triple(Source.SAT, 14, radiusM * 0.5)
+        )
+        val lists = jobs.map { (s, z, r) -> Pair(s, Geo.tilesAround(lat, lon, r, z)) }
+        val total = lists.sumOf { it.second.size }
+        var base = 0
+        var failed = 0
+        val t0 = System.currentTimeMillis()
+        for ((s, l) in lists) {
+            if (cancel.get()) break
+            failed += ensure(ctx, s, l, cancel) { d, n ->
+                progress("Baixando ${if (s == Source.DEM) "relevo" else "satélite"}… ${base + d}/$total", (base + d).toFloat() / total)
+            }
+            base += l.size
+        }
+        val msg = "Região de ${(radiusM / 1000).toInt()} km em volta de você: $total tiles" +
+            (if (failed > 0) " ($failed não baixaram)" else "") + " em ${(System.currentTimeMillis() - t0) / 1000}s.\n${cacheSummary(ctx)}"
+        AppLog.i("mapa", msg.replace('\n', ' '))
+        return if (cancel.get()) "Cancelado. O que já baixou ficou guardado." else msg
+    }
+
+    fun cacheSummary(ctx: Context): String {
+        fun count(d: File): Pair<Int, Long> {
+            var n = 0; var b = 0L
+            d.walkTopDown().filter { it.isFile }.forEach { n++; b += it.length() }
+            return Pair(n, b)
+        }
+        val (nd, bd) = count(File(root(ctx), Source.DEM.dir))
+        val (ns, bs) = count(File(root(ctx), Source.SAT.dir))
+        return "Mapa guardado: relevo $nd tiles, satélite $ns tiles (${(bd + bs) / 1_000_000} MB)"
+    }
+
+    fun clear(ctx: Context) { root(ctx).deleteRecursively() }
+
+    /** Teste do diagnóstico: baixa um tile de cada tipo e mede o tempo. */
+    fun selfTest(ctx: Context, lat: Double, lon: Double): String = buildString {
+        append("Internet: ${if (online(ctx)) "sim" else "não"}\n")
+        for ((s, z) in listOf(Source.DEM to 12, Source.SAT to 14)) {
+            val x = Geo.tileX(lon, z); val y = Geo.tileY(lat, z)
+            val f = file(ctx, s, z, x, y)
+            val had = f.exists()
+            if (had) f.delete()
+            val t0 = System.currentTimeMillis()
+            val ok = fetch(ctx, s, z, x, y)
+            val ms = System.currentTimeMillis() - t0
+            val bmp = if (ok) decode(ctx, s, z, x, y) else null
+            var extra = ""
+            if (bmp != null && s == Source.DEM) {
+                val c = bmp.getPixel(128, 128)
+                val elev = ((c shr 16 and 255) * 256 + (c shr 8 and 255) + (c and 255) / 256.0) - 32768
+                extra = " · altitude no centro do tile ${elev.toInt()} m"
+            }
+            append("${s.dir} z$z: ${if (ok) "OK" else "FALHOU"} em ${ms} ms · ${f.length() / 1024} KB · imagem ${bmp?.width}x${bmp?.height}$extra\n")
+            bmp?.recycle()
+        }
+        append(cacheSummary(ctx)).append('\n')
+    }
+}

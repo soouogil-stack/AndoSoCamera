@@ -20,7 +20,55 @@ object Storage {
     fun stamp(): String = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
 
     fun saveJpeg(ctx: Context, bytes: ByteArray, name: String): Uri? =
-        saveImageBytes(ctx, bytes, "$name.jpg", "image/jpeg")
+        saveImageBytes(ctx, geotagBytes(ctx, bytes), "$name.jpg", "image/jpeg")
+
+    /** Marca a posição do GPS (do Diário) no EXIF, se houver uma posição recente. */
+    fun geotagBytes(ctx: Context, bytes: ByteArray): ByteArray {
+        val loc = Diario.lastLocation ?: return bytes
+        if (System.currentTimeMillis() - loc.time > 180_000) return bytes
+        return try {
+            val tmp = File(ctx.cacheDir, "geo_${System.nanoTime()}.jpg")
+            tmp.writeBytes(bytes)
+            geotagFile(tmp)
+            val out = tmp.readBytes(); tmp.delete(); out
+        } catch (_: Exception) { bytes }
+    }
+
+    private fun geotagFile(f: File) {
+        val loc = Diario.lastLocation ?: return
+        if (System.currentTimeMillis() - loc.time > 180_000) return
+        try {
+            val exif = ExifInterface(f.absolutePath)
+            fun dms(v: Double): String {
+                val a = kotlin.math.abs(v)
+                val d = a.toInt(); val mf = (a - d) * 60; val m = mf.toInt(); val sec = ((mf - m) * 60 * 1000).toLong()
+                return "$d/1,$m/1,$sec/1000"
+            }
+            exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE, dms(loc.latitude))
+            exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF, if (loc.latitude >= 0) "N" else "S")
+            exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE, dms(loc.longitude))
+            exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, if (loc.longitude >= 0) "E" else "W")
+            if (loc.hasAltitude()) {
+                exif.setAttribute(ExifInterface.TAG_GPS_ALTITUDE, "${(kotlin.math.abs(loc.altitude) * 100).toLong()}/100")
+                exif.setAttribute(ExifInterface.TAG_GPS_ALTITUDE_REF, if (loc.altitude >= 0) "0" else "1")
+            }
+            exif.saveAttributes()
+        } catch (_: Exception) {}
+    }
+
+    /** Avisa o Diário e a assinatura de que uma mídia nova foi salva. */
+    private fun hooks(ctx: Context, uri: Uri, mime: String) {
+        try {
+            Diario.onMediaSaved(ctx, uri, mime)
+            if (mime == "image/jpeg") Selos.maybeSign(ctx, uri)
+        } catch (e: Exception) { AppLog.e("storage", "falha nos avisos de mídia salva", e) }
+    }
+
+    fun displayName(ctx: Context, uri: Uri): String? = try {
+        ctx.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    } catch (_: Exception) { null }
 
     fun saveDng(ctx: Context, name: String, writer: (java.io.OutputStream) -> Unit): Uri? {
         val values = ContentValues().apply {
@@ -41,11 +89,11 @@ object Storage {
         }
     }
 
-    private fun saveImageBytes(ctx: Context, bytes: ByteArray, fileName: String, mime: String): Uri? {
+    fun saveImageBytes(ctx: Context, bytes: ByteArray, fileName: String, mime: String, sub: String? = null, hooks: Boolean = true): Uri? {
         val values = ContentValues().apply {
             put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
             put(MediaStore.Images.Media.MIME_TYPE, mime)
-            put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/$FOLDER")
+            put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/$FOLDER" + (sub?.let { "/$it" } ?: ""))
             put(MediaStore.Images.Media.IS_PENDING, 1)
         }
         val r = ctx.contentResolver
@@ -54,6 +102,7 @@ object Storage {
             r.openOutputStream(uri)?.use { it.write(bytes) }
             values.clear(); values.put(MediaStore.Images.Media.IS_PENDING, 0)
             r.update(uri, values, null, null)
+            if (hooks) hooks(ctx, uri, mime)
             uri
         } catch (e: Exception) {
             r.delete(uri, null, null); null
@@ -61,7 +110,8 @@ object Storage {
     }
 
     /** Salva um Bitmap processado como JPEG, gravando a orientação EXIF original. */
-    fun saveBitmap(ctx: Context, bmp: Bitmap, name: String, exifOrientation: Int, quality: Int = 95): Uri? {
+    fun saveBitmap(ctx: Context, bmp: Bitmap, name: String, exifOrientation: Int, quality: Int = 95,
+                   sub: String? = null, hooks: Boolean = true): Uri? {
         val tmp = File(ctx.cacheDir, "tmp_$name.jpg")
         tmp.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }
         try {
@@ -71,9 +121,10 @@ object Storage {
             exif.setAttribute(ExifInterface.TAG_MAKE, "motorola")
             exif.saveAttributes()
         } catch (_: Exception) {}
+        if (hooks) geotagFile(tmp)
         val bytes = tmp.readBytes()
         tmp.delete()
-        return saveImageBytes(ctx, bytes, "$name.jpg", "image/jpeg")
+        return saveImageBytes(ctx, bytes, "$name.jpg", "image/jpeg", sub, hooks)
     }
 
     fun exifOrientationOf(jpeg: ByteArray): Int = try {
@@ -99,11 +150,11 @@ object Storage {
 
     class PendingVideo(val uri: Uri, val pfd: ParcelFileDescriptor)
 
-    fun createVideo(ctx: Context, name: String): PendingVideo? {
+    fun createVideo(ctx: Context, name: String, sub: String? = null): PendingVideo? {
         val values = ContentValues().apply {
             put(MediaStore.Video.Media.DISPLAY_NAME, "$name.mp4")
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-            put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/$FOLDER")
+            put(MediaStore.Video.Media.RELATIVE_PATH, "DCIM/$FOLDER" + (sub?.let { "/$it" } ?: ""))
             put(MediaStore.Video.Media.IS_PENDING, 1)
         }
         val r = ctx.contentResolver
@@ -112,12 +163,13 @@ object Storage {
         return PendingVideo(uri, pfd)
     }
 
-    fun finishVideo(ctx: Context, v: PendingVideo, keep: Boolean) {
+    fun finishVideo(ctx: Context, v: PendingVideo, keep: Boolean, hooks: Boolean = true) {
         try { v.pfd.close() } catch (_: Exception) {}
         val r = ctx.contentResolver
         if (keep) {
             val values = ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }
             r.update(v.uri, values, null, null)
+            if (hooks) hooks(ctx, v.uri, "video/mp4")
         } else {
             r.delete(v.uri, null, null)
         }
