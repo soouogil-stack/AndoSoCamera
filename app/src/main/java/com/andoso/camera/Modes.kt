@@ -95,6 +95,7 @@ class Settings {
 
     // Tela vermelha noturna
     var redMode = false
+    var redAuto = true          // liga sozinha no modo Astro
 
     // Timer antes de fotografar (s) e modo de vídeo no Auto
     var timerSec = 0
