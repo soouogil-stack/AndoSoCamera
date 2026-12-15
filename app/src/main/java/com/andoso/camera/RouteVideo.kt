@@ -57,7 +57,15 @@ class VideoOptions {
     var musicUri: Uri? = null
     var uhd = false
     var includeExternal = false
+    var lineColor = LINE_COLORS[0].second   // cor da linha da rota (e do marcador, números e perfil)
+    var showAhead = false                     // mostrar o caminho que ainda falta (linha clara)
 }
+
+/** Cores da linha da rota. */
+val LINE_COLORS = listOf(
+    "Dourado" to 0xFFFFB838.toInt(), "Laranja" to 0xFFFF7A1A.toInt(), "Vermelho" to 0xFFFF3B30.toInt(),
+    "Rosa" to 0xFFFF4FA3.toInt(), "Roxo" to 0xFFA45CFF.toInt(), "Azul" to 0xFF2F8CFF.toInt(),
+    "Ciano" to 0xFF22D3EE.toInt(), "Verde" to 0xFF34C759.toInt(), "Branco" to 0xFFFFFFFF.toInt())
 
 /** A trilha do dia já limpa, reamostrada e com a altitude do mapa de relevo. */
 class RoutePlan(
@@ -502,7 +510,7 @@ object RouteVideo {
             enc.abort()
             enc = VideoEncoder(w, h, br, FPS, tmp)
             how = "mapa plano (o 3D falhou: ${e.message})"
-            val flat = FlatMap(scene, w, h)
+            val flat = FlatMap(scene, w, h, o.lineColor, o.showAhead)
             ok = loop(frames, dur, w, h, scene, plan, shown, painter, cancel, progress, enc, flat) { params, _ ->
                 val c = enc.surface.lockHardwareCanvas()
                 try { flat.draw(c, plan, params.progress); c.drawBitmap(painter.bitmap, 0f, 0f, null) }
@@ -592,6 +600,8 @@ object RouteVideo {
             val ahead = follow * 0.9f
             val params = GlRenderer.FrameParams(cam.vp, cam.eye, skyTop, horizon,
                 pose.dist * 1.6f, pose.dist * 6.5f, d, pose.dist * 0.0075f, (5f + scene.cell.toFloat() * 0.1f) * EXAG,
+                lineColor = floatArrayOf(Color.red(painter.o.lineColor) / 255f, Color.green(painter.o.lineColor) / 255f, Color.blue(painter.o.lineColor) / 255f),
+                showAhead = if (painter.o.showAhead) 1f else 0f,
                 detailOn = followK, lookX = plan.xAt(d) + sin(heading) * ahead, lookZ = plan.zAt(d) - cos(heading) * ahead)
             if (flat != null) {
                 flat.prepare(plan, d)
@@ -626,7 +636,12 @@ object RouteVideo {
         sb.append("Relevo: ${if (scene.hasDem) "OK" else "FALTOU (terreno plano)"} · altitudes ${scene.minH.toInt()}–${scene.maxH.toInt()} m · grade ${scene.gw}x${scene.gh} · textura ${scene.texture.width}x${scene.texture.height}\n")
         val st = TrackStats().apply { pts.forEach { add(it) } }
         val plan = RoutePlan.build(pts, scene, st.distance, st.movingMs) ?: return sb.append("Rota de teste falhou\n").toString()
-        val o = VideoOptions().apply { durationSec = 25; this.style = style }
+        val o = VideoOptions().apply {
+            durationSec = 25; this.style = style
+            val pr = ctx.getSharedPreferences("ando", Context.MODE_PRIVATE)
+            lineColor = LINE_COLORS[pr.getInt("cor_linha", 0).coerceIn(0, LINE_COLORS.size - 1)].second
+            showAhead = pr.getBoolean("mostrar_falta", false)
+        }
         val detail = if (style == MapStyle.SATELITE_HD) DetailMap(ctx, scene).also { it.prefetch(plan, cancel) { t, f -> progress(t, 0.5f + f * 0.1f) } } else null
         sb.append("Mapa: ${style.title}\n")
         val day = DiaryDay(File(ctx.cacheDir, "teste")).apply { journey = "Teste"; number = 0; startMs = now }
@@ -652,7 +667,7 @@ private class OverlayPainter(
     private val c = Canvas(bitmap)
     private val s = min(w, h) / 1080f
     private val portrait = h > w * 1.1f
-    private val gold = Ui.ACCENT
+    private val gold = o.lineColor
     private val bold = Typeface.DEFAULT_BOLD
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tp = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -698,7 +713,7 @@ private class OverlayPainter(
         if (proj(mx, scene.heightAt(mx.toDouble(), mz.toDouble()) * ex, mz, pt)) {
             val pulse = 1f + 0.12f * sin(t * 5f)
             p.style = Paint.Style.FILL
-            p.color = Color.argb(60, 224, 163, 58); c.drawCircle(pt[0], pt[1], 52 * s * pulse, p)
+            p.color = (gold and 0x00FFFFFF) or (60 shl 24); c.drawCircle(pt[0], pt[1], 52 * s * pulse, p)
             p.color = Color.argb(90, 0, 0, 0); c.drawCircle(pt[0], pt[1] + 5 * s, 34 * s, p)
             p.color = Color.WHITE; c.drawCircle(pt[0], pt[1], 31 * s, p)
             p.color = gold; c.drawCircle(pt[0], pt[1], 21 * s, p)
@@ -757,7 +772,7 @@ private class OverlayPainter(
         for (k in 0..i) fill.lineTo(profX[k], profY[k])
         fill.lineTo(profX[i], profRect.bottom - 22 * s); fill.close()
         p.style = Paint.Style.FILL
-        p.shader = LinearGradient(0f, profRect.top, 0f, profRect.bottom, Color.argb(220, 224, 163, 58), Color.argb(120, 224, 163, 58), Shader.TileMode.CLAMP)
+        p.shader = LinearGradient(0f, profRect.top, 0f, profRect.bottom, (gold and 0x00FFFFFF) or (220 shl 24), (gold and 0x00FFFFFF) or (120 shl 24), Shader.TileMode.CLAMP)
         c.drawPath(fill, p)
         p.shader = null
         p.style = Paint.Style.STROKE; p.strokeWidth = 3f * s; p.color = Color.argb(150, 255, 255, 255)
@@ -848,7 +863,7 @@ private class OverlayPainter(
 }
 
 /** Reserva: se o 3D falhar, um mapa visto de cima que segue a trilha girando junto. */
-private class FlatMap(val scene: TerrainScene, val w: Int, val h: Int) {
+private class FlatMap(val scene: TerrainScene, val w: Int, val h: Int, val color: Int, val showAhead: Boolean) {
     private val world = Matrix()
     private val tex = Matrix()
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -885,8 +900,8 @@ private class FlatMap(val scene: TerrainScene, val w: Int, val h: Int) {
             i += stepI
         }
         val s = min(w, h) / 1080f
-        line.color = Color.argb(190, 255, 255, 255); line.strokeWidth = 8 * s; c.drawPath(todo, line)
+        if (showAhead) { line.color = Color.argb(190, 255, 255, 255); line.strokeWidth = 8 * s; c.drawPath(todo, line) }
         line.color = Color.rgb(40, 28, 15); line.strokeWidth = 16 * s; c.drawPath(done, line)
-        line.color = Ui.ACCENT; line.strokeWidth = 10 * s; c.drawPath(done, line)
+        line.color = color; line.strokeWidth = 10 * s; c.drawPath(done, line)
     }
 }

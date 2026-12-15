@@ -198,7 +198,8 @@ class GlRenderer(surface: Surface, private val w: Int, private val h: Int) {
         val skyTop: FloatArray, val horizon: FloatArray,
         val fogStart: Float, val fogEnd: Float,
         val progress: Float, val halfWidth: Float, val lift: Float,
-        val detailOn: Float = 0f, val lookX: Float = 0f, val lookZ: Float = 0f
+        val detailOn: Float = 0f, val lookX: Float = 0f, val lookZ: Float = 0f,
+        val lineColor: FloatArray = floatArrayOf(1f, 0.72f, 0.22f), val showAhead: Float = 0f
     )
 
     fun draw(p: FrameParams, overlay: Bitmap?) {
@@ -247,6 +248,8 @@ class GlRenderer(surface: Surface, private val w: Int, private val h: Int) {
             GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uHalfW"), p.halfWidth)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uLift"), p.lift)
             GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uProgress"), p.progress)
+            GLES30.glUniform3fv(GLES30.glGetUniformLocation(progRoute, "uColor"), 1, p.lineColor, 0)
+            GLES30.glUniform1f(GLES30.glGetUniformLocation(progRoute, "uAhead"), p.showAhead)
             GLES30.glBindVertexArray(vaoRoute)
             // brilho em volta da linha, depois a linha
             GLES30.glDepthMask(false)
@@ -378,18 +381,18 @@ void main(){
 }"""
         private const val FS_ROUTE = """#version 300 es
 precision highp float;
-in float vSide; in float vDist; uniform float uProgress; uniform float uGlow; out vec4 o;
+in float vSide; in float vDist; uniform float uProgress; uniform float uGlow; uniform vec3 uColor; uniform float uAhead; out vec4 o;
 void main(){
   float e = abs(vSide);
+  bool done = vDist <= uProgress;
+  if (!done && uAhead < 0.5) discard;   // só a linha do que já foi andado
   if (uGlow > 0.5) {
-    bool dn = vDist <= uProgress;
     float g = (1.0 - e) * (1.0 - e);
-    o = vec4(dn ? vec3(1.0, 0.80, 0.38) : vec3(1.0), g * (dn ? 0.6 : 0.22));
+    o = vec4(done ? mix(uColor, vec3(1.0), 0.25) : vec3(1.0), g * (done ? 0.6 : 0.22));
     return;
   }
-  bool done = vDist <= uProgress;
-  vec3 inner = done ? vec3(1.0, 0.72, 0.22) : vec3(1.0, 1.0, 1.0);
-  vec3 border = done ? vec3(0.16, 0.11, 0.06) : vec3(0.25, 0.25, 0.25);
+  vec3 inner = done ? uColor : vec3(1.0, 1.0, 1.0);
+  vec3 border = done ? uColor * 0.18 : vec3(0.25, 0.25, 0.25);
   float a = done ? 1.0 : 0.85;
   vec3 c = e > 0.62 ? border : inner;
   float edgeA = 1.0 - smoothstep(0.86, 1.0, e);

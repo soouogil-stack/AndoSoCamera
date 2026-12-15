@@ -402,6 +402,19 @@ class DiarioActivity : Activity() {
             })
         })
         box.addView(p("Satélite HD: imagens do Mapbox, as mais nítidas, com o crédito © Mapbox © Maxar na tela. Relevo: livre para qualquer uso. Satélite: Sentinel-2, só uso pessoal."))
+        box.addView(label("Cor da linha"))
+        val prefs = getSharedPreferences("ando", MODE_PRIVATE)
+        val ci = prefs.getInt("cor_linha", 0).coerceIn(0, LINE_COLORS.size - 1)
+        o.lineColor = LINE_COLORS[ci].second
+        box.addView(HorizontalScrollView(this).apply {
+            addView(Ui.choice(this@DiarioActivity, LINE_COLORS.map { it.first }, ci) {
+                o.lineColor = LINE_COLORS[it].second; prefs.edit().putInt("cor_linha", it).apply()
+            })
+        })
+        o.showAhead = prefs.getBoolean("mostrar_falta", false)
+        box.addView(Ui.toggle(this, "Mostrar o caminho que falta (linha clara à frente)", o.showAhead) {
+            o.showAhead = it; prefs.edit().putBoolean("mostrar_falta", it).apply()
+        })
         box.addView(label("O que aparece"))
         box.addView(HorizontalScrollView(this).apply { addView(Ui.row(this@DiarioActivity,
             Ui.toggle(this@DiarioActivity, "Números", o.showStats) { o.showStats = it },
