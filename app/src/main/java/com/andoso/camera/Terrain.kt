@@ -58,7 +58,9 @@ class TerrainScene(
                   exaggeration: Float, cancel: AtomicBoolean, progress: (String, Float) -> Unit): TerrainScene {
             val latC = (south + north) / 2
             val extentM = max(Geo.dist(latC, west, latC, east), Geo.dist(south, west, north, west))
-            val z = if (extentM < 18_000) 13 else 12
+            // zoom do relevo: mais detalhe em regiões pequenas; em regiões enormes (ex.: trecho de carro) desce o zoom
+            var z = if (extentM < 18_000) 13 else 12
+            while (z > 8 && Geo.tilesInBox(south, west, north, east, z).size > 49) z--
             val mpp = Geo.metersPerPx(latC, z)
             val px0 = Geo.lonToPx(west, z); val px1 = Geo.lonToPx(east, z)
             val py0 = Geo.latToPx(north, z); val py1 = Geo.latToPx(south, z)
@@ -128,7 +130,7 @@ class TerrainScene(
             var texture = relief
             if (style == MapStyle.SATELITE) {
                 try {
-                    satellite(ctx, z, px0, py0, wPx, hPx, tw, th, relief, cancel, progress)?.let { texture = it }
+                    satellite(ctx, z, px0, py0, wPx, hPx, tw, th, relief, cancel, progress)?.let { texture = it; relief.recycle() }
                 } catch (e: OutOfMemoryError) { AppLog.e("mapa", "sem memória para o satélite; usando o relevo") }
             }
             return TerrainScene(z, px0, py0, mpp, gw, gh, step * mpp, heights, texture, hasDem, mn, mx, wPx * mpp, hPx * mpp)

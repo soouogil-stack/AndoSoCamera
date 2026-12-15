@@ -455,7 +455,7 @@ object RouteVideo {
         var w = w0; var h = h0; var br = br0
         var enc = try { VideoEncoder(w, h, br, FPS, tmp) } catch (e: Exception) {
             AppLog.e("video", "codificador ${w}x$h recusou; tentando 1080p", e)
-            if (max(w, h) > 1920) { w = if (w > h) 1920 else 1080; h = if (w > h) 1080 else 1920; br = 20_000_000 }
+            if (max(w, h) > 1920) { val land = w > h; w = if (land) 1920 else 1080; h = if (land) 1080 else 1920; br = 20_000_000 }
             VideoEncoder(w, h, br, FPS, tmp)
         }
         val frames = (dur * FPS).roundToInt()
@@ -593,9 +593,9 @@ object RouteVideo {
         sb.append("Relevo: ${if (scene.hasDem) "OK" else "FALTOU (terreno plano)"} · altitudes ${scene.minH.toInt()}–${scene.maxH.toInt()} m · grade ${scene.gw}x${scene.gh} · textura ${scene.texture.width}x${scene.texture.height}\n")
         val st = TrackStats().apply { pts.forEach { add(it) } }
         val plan = RoutePlan.build(pts, scene, st.distance, st.movingMs) ?: return sb.append("Rota de teste falhou\n").toString()
-        val o = VideoOptions().apply { durationSec = 8 }
+        val o = VideoOptions().apply { durationSec = 12 }
         val day = DiaryDay(File(ctx.cacheDir, "teste")).apply { journey = "Teste"; number = 0; startMs = now }
-        val res = renderOne(ctx, day, VideoPreset.WHATSAPP, 720, 1280, 6_000_000, 8f, scene, plan, emptyList(), Triple(0, 0, 0), o,
+        val res = renderOne(ctx, day, VideoPreset.WHATSAPP, 720, 1280, 6_000_000, 12f, scene, plan, emptyList(), Triple(0, 0, 0), o,
             "ANDOSO_TESTE_3D_${Storage.stamp()}", cancel) { f, t -> progress("Vídeo de teste: $t", 0.5f + f * 0.5f) }
         scene.texture.recycle()
         sb.append("Vídeo de teste: ${if (res.first != null) "OK" else "FALHOU"} · ${res.second}\n")

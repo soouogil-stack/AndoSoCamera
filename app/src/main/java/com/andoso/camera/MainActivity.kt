@@ -1027,7 +1027,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     }
 
     private fun chooseTest() {
-        val items = arrayOf("Testar GPS (30 s)", "Testar mapa (download)", "Testar vídeo 3D (8 s)", "Teste de exposição", "Testar lentes")
+        val items = arrayOf("Testar GPS (30 s)", "Testar mapa (download)", "Testar vídeo 3D (12 s)", "Teste de exposição", "Testar lentes")
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Testes")
             .setItems(items) { _, w ->
@@ -1039,7 +1039,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                             done(try { Tiles.selfTest(this, ll.first, ll.second) } catch (e: Exception) { "Erro: ${e.message}" })
                         }.start()
                     }
-                    2 -> runAsyncTest("Teste do vídeo 3D", "Gerando um vídeo de 8 s em volta de onde você está…") { done ->
+                    2 -> runAsyncTest("Teste do vídeo 3D", "Gerando um vídeo de 12 s em volta de onde você está…") { done ->
                         Thread {
                             val ll = testLocation()
                             done(try { RouteVideo.selfTest(this, ll.first, ll.second, java.util.concurrent.atomic.AtomicBoolean(false)) { t, _ -> runOnUiThread { jobText.text = t } } }
