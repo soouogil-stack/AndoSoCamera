@@ -911,7 +911,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     // ------------------------------------------------------------------ ajustes e diagnóstico
 
     private fun showSettings() {
-        val items = arrayOf("Ícone do app", "Diagnóstico e relatório", "Informações da câmera", "Sobre")
+        val items = arrayOf("Ícone do app", "Diagnóstico e relatório", "Informações da câmera", "Instagram @a.n.d.o_so", "Sobre")
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Ajustes")
             .setItems(items) { _, which ->
@@ -919,7 +919,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                     0 -> chooseIcon()
                     1 -> showDiagnostics()
                     2 -> showCameraInfo()
-                    3 -> showAbout()
+                    3 -> openInstagram()
+                    4 -> showAbout()
                 }
             }.show()
     }
@@ -953,8 +954,18 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             .setTitle("Ando Só Câmera")
             .setMessage("A câmera do peregrino: fotografa o caminho de dia, o céu à noite e conta a jornada no fim.\n\n" +
                 "Feito sob medida para o Motorola Edge 60 Pro.\nFotos e vídeos: DCIM/AndoSo · Giroscópio e relatórios: Download/AndoSo\n\n" +
-                "Etapa 1 · versão de testes")
-            .setPositiveButton("OK", null).show()
+                "Siga a jornada no Instagram: @a.n.d.o_so\n\nEtapa 1")
+            .setPositiveButton("OK", null)
+            .setNeutralButton("Abrir Instagram") { _, _ -> openInstagram() }
+            .show()
+    }
+
+    private fun openInstagram() {
+        val web = Uri.parse("https://instagram.com/a.n.d.o_so")
+        val app = Intent(Intent.ACTION_VIEW, Uri.parse("https://instagram.com/_u/a.n.d.o_so")).setPackage("com.instagram.android")
+        try { startActivity(app) } catch (_: Exception) {
+            try { startActivity(Intent(Intent.ACTION_VIEW, web)) } catch (_: Exception) { toast("instagram.com/a.n.d.o_so") }
+        }
     }
 
     private fun showDiagnostics() {

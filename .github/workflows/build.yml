@@ -47,9 +47,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/padrao/release/app-padrao-release.apk AndoSoCamera.apk
-          cp app/build/outputs/apk/motorola/release/app-motorola-release.apk AndoSoCamera-M-motorola.apk
-          gh release create "build-${{ github.run_number }}" AndoSoCamera.apk AndoSoCamera-M-motorola.apk \
+          cp app/build/outputs/apk/padrao/release/app-padrao-release.apk AndoSoCamera-padrao.apk
+          cp app/build/outputs/apk/motorola/release/app-motorola-release.apk AndoSoCamera.apk
+          gh release create "build-${{ github.run_number }}" AndoSoCamera.apk AndoSoCamera-padrao.apk \
             --title "Ando Só Câmera · build ${{ github.run_number }}" \
-            --notes "AndoSoCamera.apk = versão normal. AndoSoCamera-M-motorola.apk = versão M (pacote com.motorola.camera3, tenta liberar 0.6x e 3x de verdade). As duas podem ficar instaladas juntas." \
+            --notes "AndoSoCamera.apk = versão principal (libera 0.5x, 1x e 3x de verdade no Edge 60 Pro). AndoSoCamera-padrao.apk = versão de reserva para outros celulares." \
             --latest

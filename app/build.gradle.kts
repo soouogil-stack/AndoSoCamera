@@ -11,8 +11,8 @@ android {
         applicationId = "com.andoso.camera"
         minSdk = 30
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.3-etapa1"
+        versionCode = 6
+        versionName = "1.4-etapa1"
     }
 
     // Duas versões: a normal e a "Motorola", que usa o nome de pacote com.motorola.camera3.
@@ -22,12 +22,12 @@ android {
     productFlavors {
         create("padrao") {
             dimension = "pacote"
-            resValue("string", "app_name", "Ando Só Câmera")
+            resValue("string", "app_name", "Ando Só Câmera (padrão)")
         }
         create("motorola") {
             dimension = "pacote"
             applicationId = "com.motorola.camera3"
-            resValue("string", "app_name", "Ando Só Câmera M")
+            resValue("string", "app_name", "Ando Só Câmera")
         }
     }
 

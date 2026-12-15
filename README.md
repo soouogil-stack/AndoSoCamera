@@ -1,6 +1,7 @@
 # Ando Só Câmera
 
 A câmera do peregrino: fotografa o caminho de dia, o céu à noite e conta a jornada no fim.
+Siga a jornada: [@a.n.d.o_so](https://instagram.com/a.n.d.o_so)
 App de câmera Android feito sob medida para o **Motorola Edge 60 Pro**.
 
 ## Etapa 1 (em construção)
