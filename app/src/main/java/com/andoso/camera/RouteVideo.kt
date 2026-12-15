@@ -536,6 +536,7 @@ object RouteVideo {
         val skyTop = floatArrayOf(0.42f, 0.60f, 0.86f)
         val horizon = floatArrayOf(0.93f, 0.87f, 0.80f)
         val dt = 1f / FPS
+        var lastD = 0f
         for (f in 0 until frames) {
             if (cancel.get()) return false
             val t = f * dt
@@ -545,7 +546,9 @@ object RouteVideo {
             val target = headingAt(d)
             var dh = target - heading
             while (dh > PI) dh -= (2 * PI).toFloat(); while (dh < -PI) dh += (2 * PI).toFloat()
-            heading += dh * (1f - exp(-dt / 0.9f))
+            // segue as curvas pela distância percorrida (rápido no voo) e pelo tempo (termina a curva nas pausas)
+            val moved = abs(d - lastD); lastD = d
+            heading += dh * (1f - exp(-(dt / 0.9f + moved / (look * 0.45f))))
             val pose = when {
                 t < INTRO -> {
                     val over = Pose(cx, cy, cz, overDist, Math.toRadians(62.0).toFloat(), startHeading, 0f)

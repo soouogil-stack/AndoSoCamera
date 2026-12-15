@@ -121,7 +121,8 @@ class TerrainScene(
             progress("Pintando o relevo…", 0.14f)
 
             // 3) textura
-            val texScale = if (style == MapStyle.SATELITE) 3.0 else 2.0  // pixels de textura por pixel de relevo
+            // pixels de textura por pixel de relevo: mira ~2500 px de textura (nítido de perto), no mínimo 2x
+            val texScale = max(if (style == MapStyle.SATELITE) 3.0 else 2.0, minOf(8.0, 2500.0 / max(wPx, hPx)))
             var tw = (wPx * texScale).toInt(); var th = (hPx * texScale).toInt()
             val cap = 3072
             if (max(tw, th) > cap) { val k = cap.toDouble() / max(tw, th); tw = (tw * k).toInt(); th = (th * k).toInt() }
