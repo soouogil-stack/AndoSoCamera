@@ -167,6 +167,16 @@ object Diario {
             m.time, m.lat, m.lon, m.kind.name, m.uri, label))
     }
 
+    /** Fotos/vídeos que você tirou do vídeo do trajeto (guardado por dia). */
+    fun excluded(d: DiaryDay): MutableSet<String> {
+        val f = java.io.File(d.dir, "fora_do_video.txt")
+        return if (f.exists()) f.readLines().filter { it.isNotBlank() }.toMutableSet() else mutableSetOf()
+    }
+
+    fun setExcluded(d: DiaryDay, uris: Set<String>) {
+        java.io.File(d.dir, "fora_do_video.txt").writeText(uris.joinToString("\n"))
+    }
+
     fun readMedia(d: DiaryDay): List<DayMedia> {
         val f = d.mediaFile
         if (!f.exists()) return emptyList()

@@ -221,8 +221,10 @@ object RouteVideo {
             ?: return Result(emptyList(), "Não deu para montar a rota deste dia.")
 
         // mídias do dia (e de outros apps, se pedido)
-        val all = ArrayList(Diario.readMedia(day))
+        val excluded = Diario.excluded(day)
+        val all = ArrayList(Diario.readMedia(day).filter { it.uri !in excluded })
         if (o.includeExternal) all += queryExternal(ctx, day.startMs - 5 * 60_000, (if (day.endMs > 0) day.endMs else System.currentTimeMillis()) + 5 * 60_000)
+            .filter { it.uri !in excluded }
         val counts = Triple(all.count { !it.kind.isStamp && !it.kind.isVideo }, all.count { it.kind.isVideo }, all.count { it.kind.isStamp })
         AppLog.i("video", "${day.title}: ${track.size} pontos → ${plan.n} amostras · ${Geo.km(plan.total.toDouble())} km na rota · " +
             "mídias ${all.size} · relevo ${if (scene.hasDem) "sim" else "NÃO"} · ↑${plan.ascentTotal.toInt()} m")
@@ -273,9 +275,13 @@ object RouteVideo {
         val req = if (o.durationSec == -1) p.defaultSec else o.durationSec
         if (req > 0) return req.toFloat()
         val km = plan.total / 1000f
-        val n = media.size.coerceAtMost(14)
+        val n = media.size.coerceAtMost(30)
         return (14f + km * 1.3f + n * PAUSE + 7f).coerceIn(25f, 180f)
     }
+
+    /** Fotos e vídeos de outros apps tirados no horário do dia. */
+    fun externalMedia(ctx: Context, day: DiaryDay): List<DayMedia> =
+        queryExternal(ctx, day.startMs - 5 * 60_000, (if (day.endMs > 0) day.endMs else System.currentTimeMillis()) + 5 * 60_000)
 
     private fun queryExternal(ctx: Context, from: Long, to: Long): List<DayMedia> {
         val out = ArrayList<DayMedia>()

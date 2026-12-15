@@ -436,6 +436,10 @@ class DiarioActivity : Activity() {
         box.addView(HorizontalScrollView(this).apply { addView(Ui.row(this@DiarioActivity,
             Ui.choice(this@DiarioActivity, listOf("@a.n.d.o_so", "Logo", "Sem assinatura"), o.signature) { o.signature = it })) })
         box.addView(Ui.toggle(this, "Incluir fotos de outros apps (Osmo, câmera Motorola)", o.includeExternal) { o.includeExternal = it })
+        val total = Diario.readMedia(d).size
+        val pickLbl = Ui.chip(this, "Escolher fotos do vídeo (${total - Diario.excluded(d).size} de $total)") { }
+        pickLbl.setOnClickListener { choosePhotos(d, o.includeExternal) { n, t -> pickLbl.text = "Escolher fotos do vídeo ($n de $t)" } }
+        box.addView(pickLbl)
         box.addView(label("Música"))
         val musicLbl = p("Sem música (dá para pôr a música no Instagram/TikTok)")
         box.addView(musicLbl)
@@ -459,6 +463,63 @@ class DiarioActivity : Activity() {
                     return@setPositiveButton
                 }
                 render(d, o)
+            }
+            .setNegativeButton("Cancelar", null).show()
+    }
+
+    /**
+     * Lista as fotos, vídeos e carimbos do dia com caixinha: o que estiver desmarcado não entra no vídeo.
+     * Com "outros apps" ligado, mostra também as fotos da galeria tiradas no horário do dia.
+     */
+    private fun choosePhotos(d: DiaryDay, withExternal: Boolean, done: (Int, Int) -> Unit) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(12), dp(6), dp(12), dp(6)) }
+        val excluded = Diario.excluded(d)
+        val tf = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US)
+        val wait = p("Carregando as fotos…")
+        box.addView(wait)
+        val checks = ArrayList<Pair<String, android.widget.CheckBox>>()
+        worker.execute {
+            var media = Diario.readMedia(d)
+            if (withExternal && checkSelfPermission(Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED)
+                media = media + RouteVideo.externalMedia(this, d)
+            media = media.sortedBy { it.time }
+            val thumbs = media.map { m ->
+                try { contentResolver.loadThumbnail(Uri.parse(m.uri), android.util.Size(240, 240), null) } catch (_: Exception) { null }
+            }
+            runOnUiThread {
+                box.removeView(wait)
+                if (media.isEmpty()) box.addView(p("Nenhuma foto neste dia ainda."))
+                media.forEachIndexed { i, m ->
+                    val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(4), 0, dp(4)) }
+                    val img = android.widget.ImageView(this).apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(84), dp(64)); scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                        thumbs[i]?.let { setImageBitmap(it) } ?: setBackgroundColor(0x33FFFFFF)
+                    }
+                    val cb = android.widget.CheckBox(this).apply {
+                        isChecked = m.uri !in excluded
+                        text = "  ${tf.format(java.util.Date(m.time))} · ${m.kind.title}" + if (m.label.isNotEmpty()) "\n  ${m.label}" else ""
+                        setTextColor(Color.WHITE); textSize = 13f
+                    }
+                    img.setOnClickListener { cb.isChecked = !cb.isChecked }
+                    row.addView(img); row.addView(cb)
+                    box.addView(row)
+                    checks += Pair(m.uri, cb)
+                }
+            }
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Fotos no vídeo")
+            .setMessage("Desmarque o que não quer no vídeo. Se marcar mais fotos do que cabem no tempo escolhido, o app escolhe espalhadas pelo caminho; em \"Completo\" o vídeo fica mais longo.")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("Salvar") { _, _ ->
+                val out = excluded.toMutableSet()
+                for ((u, cb) in checks) if (cb.isChecked) out -= u else out += u
+                Diario.setExcluded(d, out)
+                val n = checks.count { it.second.isChecked }
+                done(n, checks.size)
+            }
+            .setNeutralButton("Marcar todas") { _, _ ->
+                Diario.setExcluded(d, excluded - checks.map { it.first }.toSet()); done(checks.size, checks.size)
             }
             .setNegativeButton("Cancelar", null).show()
     }
