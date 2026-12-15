@@ -136,7 +136,7 @@ object Diagnostics {
         val h = android.os.Handler(th.looper)
         val t0 = SystemClock.elapsedRealtime()
         var first = -1L; var fixes = 0; var best = Float.MAX_VALUE; var last: android.location.Location? = null
-        var sats = 0; var used = 0
+        var sats = 0; var used = 0; var good = 0
         val l = object : android.location.LocationListener {
             override fun onLocationChanged(loc: android.location.Location) {
                 if (first < 0) first = SystemClock.elapsedRealtime() - t0
@@ -148,9 +148,9 @@ object Diagnostics {
         }
         val g = object : android.location.GnssStatus.Callback() {
             override fun onSatelliteStatusChanged(st: android.location.GnssStatus) {
-                sats = st.satelliteCount; var u = 0
-                for (i in 0 until st.satelliteCount) if (st.usedInFix(i)) u++
-                used = u
+                sats = st.satelliteCount; var u = 0; var g = 0
+                for (i in 0 until st.satelliteCount) { if (st.usedInFix(i)) u++; if (st.getCn0DbHz(i) >= 25f) g++ }
+                used = u; good = g
             }
         }
         val gpsOn = lm.isProviderEnabled(android.location.LocationManager.GPS_PROVIDER)
@@ -166,7 +166,7 @@ object Diagnostics {
                 append("GPS ligado no celular: ${if (gpsOn) "sim" else "NÃO"}\n")
                 append("Primeira posição: ${if (first < 0) "não achou em 30 s" else "${first / 1000.0} s"}\n")
                 append("Posições recebidas: $fixes · melhor precisão: ${if (best == Float.MAX_VALUE) "-" else "${best.toInt()} m"}\n")
-                append("Satélites: $used usados de $sats vistos\n")
+                append("Satélites: $sats vistos · $good com sinal bom · ${if (used > 0) "$used usados na posição" else "o chip não informa quais usou"}\n")
                 if (loc != null) append(String.format(Locale.US, "Última: %.5f, %.5f · altitude %.0f m · velocidade %.1f m/s\n",
                     loc.latitude, loc.longitude, loc.altitude, loc.speed))
                 if (fixes == 0) append("Dica: teste ao ar livre; dentro de casa o GPS demora ou não acha.\n")

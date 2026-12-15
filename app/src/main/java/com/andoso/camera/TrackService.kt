@@ -143,9 +143,13 @@ class TrackService : Service() {
 
     private val gnss = object : GnssStatus.Callback() {
         override fun onSatelliteStatusChanged(status: GnssStatus) {
-            var used = 0
-            for (i in 0 until status.satelliteCount) if (status.usedInFix(i)) used++
-            Diario.liveSatellites = used
+            // Alguns chips (MediaTek) não marcam quais satélites entram na posição: aí conta os de sinal bom
+            var used = 0; var good = 0
+            for (i in 0 until status.satelliteCount) {
+                if (status.usedInFix(i)) used++
+                if (status.getCn0DbHz(i) >= 25f) good++
+            }
+            Diario.liveSatellites = if (used > 0) used else good
         }
     }
 
