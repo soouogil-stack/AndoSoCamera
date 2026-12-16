@@ -125,10 +125,10 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("ando", Context.MODE_PRIVATE)
         loadPrefs()
-        if (prefs.getInt("recipe_ver", 0) < 2) {
+        if (prefs.getInt("recipe_ver", 0) < 3) {
             val e = prefs.edit()
             for (k in prefs.all.keys) if (k.startsWith("rc_")) e.remove(k)
-            e.putInt("recipe_ver", 2).apply()
+            e.putInt("recipe_ver", 3).apply()
         }
         prepareModeSettings()
         engine = CameraEngine(this, settings, this)
@@ -578,9 +578,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         helpTexts.clear()
         lastKey = null
         val c = engine.caps
-        if (c != null && !modeCustom && recipeKey != recipeKeyNow(c)) {
-            Recipes.apply(settings, mode, c); recipeKey = recipeKeyNow(c)
-        }
+        ensureRecipe(c)
         overlay.histogram = null; overlay.mask = null
         overlay.showHorizon = mode == Mode.ASTRO && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.METEOROS)
         overlay.horizon = settings.astroHorizon
@@ -764,8 +762,16 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     }
 
     /** Compara com a receita: se a pessoa mudou algo, guarda; se voltou ao recomendado, esquece. */
+    /** Receita ajustada para a câmera aberta (ex.: limite de 1/3 s) antes de qualquer comparação. */
+    private fun ensureRecipe(c: Caps?) {
+        if (c != null && !modeCustom && recipeKey != recipeKeyNow(c)) {
+            Recipes.apply(settings, mode, c); recipeKey = recipeKeyNow(c)
+        }
+    }
+
     private fun checkCustom() {
         if (!::engine.isInitialized || engine.caps == null) { updateAjustesBtn(); return }
+        if (!modeCustom && recipeKey != recipeKeyNow(engine.caps)) { updateAjustesBtn(); return }
         val c = Recipes.isCustom(settings, mode, engine.caps)
         if (c != modeCustom || c) Recipes.save(prefs, settings, mode, c)
         modeCustom = c
