@@ -715,6 +715,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                     out += "${settings.astroFrames} ${if (useFastAstro()) "quadros" else "fotos"}" to "frames"
                     out += "≈${Fmt.seconds(astroTotalSec())}" to "frames"
                 }
+                if (settings.astroSub == AstroSub.CEU && settings.astroRaw && c?.raw == true && useFastAstro()) out += "RAW" to "more"
                 val cal = settings.infinityCal[engine.lensKey()] ?: 0f
                 out += (if (cal == 0f) "∞" else "∞+") to "focus"
                 if (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.METEOROS)
@@ -1089,6 +1090,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         if (settings.astroSub == AstroSub.TIMELAPSE) t += Ui.toggle(this, "Cauda nas estrelas", settings.astroTrailTail) { settings.astroTrailTail = it }
         t += Ui.toggle(this, "Meia resolução", settings.astroHalfRes) { settings.astroHalfRes = it; buildPanel() }
         t += Ui.toggle(this, "Sem redução de ruído", settings.astroNoiseReductionOff) { settings.astroNoiseReductionOff = it }
+        if (c.raw && settings.astroSub == AstroSub.CEU && useFastAstro())
+            t += Ui.toggle(this, "RAW (mais estrelas)", settings.astroRaw) { settings.astroRaw = it }
         if (c.raw) t += Ui.toggle(this, "DNG", settings.astroSaveDng) { settings.astroSaveDng = it; engine.reconfigure() }
         add("more", HorizontalScrollView(this).apply { addView(Ui.row(this@MainActivity, *t.toTypedArray())); isHorizontalScrollBarEnabled = false })
 

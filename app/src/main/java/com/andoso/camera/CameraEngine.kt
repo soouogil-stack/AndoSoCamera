@@ -84,6 +84,8 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
 
     // Fluxo contínuo (Astro rápido)
     @Volatile private var streaming = false
+    /** Fluxo em RAW (Astro RAW); se a câmera recusar, volta sozinho para YUV. */
+    @Volatile var streamRaw = false; private set
     @Volatile private var streamSink: ((Image) -> Unit)? = null
     private var streamCount = 0
     private var streamTarget = 0
@@ -203,8 +205,10 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
         val hdr = useHdr()
 
         if (streaming) {
-            val ys = c.yuvMaxSize()
-            val yr = ImageReader.newInstance(ys.width, ys.height, ImageFormat.YUV_420_888, 4)
+            val rs = if (streamRaw) c.rawSize() else null
+            val ys = rs ?: c.yuvMaxSize()
+            val yr = if (rs != null) ImageReader.newInstance(rs.width, rs.height, ImageFormat.RAW_SENSOR, 4)
+                else ImageReader.newInstance(ys.width, ys.height, ImageFormat.YUV_420_888, 4)
             yr.setOnImageAvailableListener({ r ->
                 val img = try { r.acquireNextImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
                 try { streamSink?.invoke(img) } catch (e: Exception) { AppLog.e("fluxo", "quadro", e) } finally { img.close() }
@@ -261,6 +265,12 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
                     cb.onCameraReady(c, ps, sessionKind)
                 }
                 override fun onConfigureFailed(s: CameraCaptureSession) {
+                    if (streaming && streamRaw) {
+                        AppLog.i("fluxo", "RAW em fluxo recusado; usando YUV")
+                        streamRaw = false
+                        cb.onError("A câmera não aceitou RAW em fluxo; continuei no modo normal.")
+                        createSession(); return
+                    }
                     if (streaming) {
                         cb.onError("O fluxo contínuo não foi aceito; use o Astro normal.")
                         finishStream(); return
@@ -766,8 +776,9 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
      * Liga o sensor em repetição com a exposição do Astro (1/3 s) e entrega cada quadro YUV em [onImage]
      * (na thread de imagens), sem tempo morto entre as fotos. Para depois de [frames] quadros ou ao cancelar.
      */
-    fun startStream(frames: Int, onImage: (Image) -> Unit, onFinish: (Int, Boolean) -> Unit) {
+    fun startStream(frames: Int, onImage: (Image) -> Unit, onFinish: (Int, Boolean) -> Unit, raw: Boolean = false) {
         camHandler.post {
+            streamRaw = raw && caps?.raw == true && caps?.rawSize() != null
             if (device == null || caps == null) { onFinish(0, true); return@post }
             busy = true
             cancelRequested = false
@@ -801,7 +812,7 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
             b.addTarget(yr.surface)
             applyControls(b, still = true)
             s.setRepeatingRequest(b.build(), liveCallback, camHandler)
-            AppLog.i("fluxo", "ligado: ${yr.width}x${yr.height} · ${Fmt.shutter(settings.astroExposureNs)} · ISO ${settings.astroIso}")
+            AppLog.i("fluxo", "ligado${if (streamRaw) " em RAW" else ""}: ${yr.width}x${yr.height} · ${Fmt.shutter(settings.astroExposureNs)} · ISO ${settings.astroIso}")
         } catch (e: Exception) {
             cb.onError("Fluxo contínuo: ${e.message}")
             finishStream()

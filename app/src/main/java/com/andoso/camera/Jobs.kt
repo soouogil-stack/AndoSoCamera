@@ -166,7 +166,13 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
         val subs = AtomicInteger(0)
         var stacker: AstroStacker? = null
         var trail: TrailStacker? = null
-        AppLog.i("astro", "rápido: ${sub.title} · $n quadros de ${Fmt.shutter(s.astroExposureNs)} · ISO ${s.astroIso} · " +
+        // RAW: só no Céu (o rastro não ganha com isso); se a câmera recusar, os quadros chegam em YUV
+        val wantRaw = sub == AstroSub.CEU && s.astroRaw && c.raw && c.rawSize() != null
+        val rawPool = ArrayBlockingQueue<RawSub>(2)
+        val rawCurrent = AtomicReference<RawSub?>(null)
+        var rawStacker: RawStacker? = null
+        var rawChan: IntArray? = null
+        AppLog.i("astro", "rápido${if (wantRaw) " RAW" else ""}: ${sub.title} · $n quadros de ${Fmt.shutter(s.astroExposureNs)} · ISO ${s.astroIso} · " +
             "$perSub quadros por sub-pilha · ${ys.width}x${ys.height}/$sample · dark ${if (dark != null) "sim" else "não"}")
 
         fun submit(a: YuvAccumulator) {
@@ -196,9 +202,45 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
             }
         }
 
+        fun submitRaw(a: RawSub) {
+            pending.incrementAndGet()
+            subs.incrementAndGet()
+            engine.proc.execute {
+                try {
+                    guard(ui) {
+                        val st = rawStacker ?: RawStacker(c.ch, engine.lastResult, exif, s.astroHorizon).also { rawStacker = it }
+                        st.add(a)
+                        ui.preview(st.preview())
+                        ui.progress("RAW · quadros ${frames.get()}/$n · sub-pilhas ${st.added} (${st.rejected} rejeitadas) · ${st.lastInfo}")
+                    }
+                } finally {
+                    a.reset(); rawPool.offer(a); pending.decrementAndGet()
+                }
+            }
+        }
+
         engine.startStream(
+            raw = wantRaw,
             frames = n,
             onImage = { img ->
+                if (img.format == android.graphics.ImageFormat.RAW_SENSOR) {
+                    if (rawChan == null) {
+                        rawChan = RawStacker(c.ch, null, exif, s.astroHorizon).chanAt
+                        rawPool.offer(RawSub(img.width / 2, img.height / 2)); rawPool.offer(RawSub(img.width / 2, img.height / 2))
+                    }
+                    var r = rawCurrent.get()
+                    if (r == null) {
+                        r = rawPool.poll()
+                        if (r == null) { dropped.incrementAndGet(); return@startStream }
+                        rawCurrent.set(r)
+                    }
+                    r.add(img, rawChan!!)
+                    val f = frames.incrementAndGet()
+                    if (r.count >= perSub) { rawCurrent.set(null); submitRaw(r) }
+                    if (f % 3 == 0) ui.progress("RAW · quadros $f/$n · ${Fmt.seconds((System.currentTimeMillis() - t0) / 1000)} · sub-pilhas ${subs.get()}" +
+                        (if (dropped.get() > 0) " · ${dropped.get()} descartados" else ""))
+                    return@startStream
+                }
                 var a = current.get()
                 if (a == null) {
                     a = pool.poll()
@@ -213,6 +255,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
             },
             onFinish = { count, cancelled ->
                 current.getAndSet(null)?.let { a -> if (a.count >= maxOf(2, perSub / 2)) submit(a) else { a.reset(); pool.offer(a) } }
+                rawCurrent.getAndSet(null)?.let { r -> if (r.count >= maxOf(2, perSub / 2)) submitRaw(r) else { r.reset(); rawPool.offer(r) } }
                 engine.proc.execute {
                     guard(ui) {
                         if (count == 0) { ui.done(null, "Nenhum quadro captado."); return@guard }
@@ -228,6 +271,16 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                             }
                             else -> {
                                 ui.progress("Finalizando: removendo poluição luminosa e realçando…")
+                                // (as sub-pilhas entram na mesma fila antes deste passo, então já estão somadas)
+                                rawStacker?.let { rst ->
+                                    val bmp = rst.result(s.astroLightPollution, s.astroStretch)
+                                        ?: return@guard ui.done(null, "Falha ao montar a imagem RAW")
+                                    val uri = Storage.saveBitmap(ctx, bmp, name, exif)
+                                    ui.preview(Finishing.thumb(bmp)); bmp.recycle()
+                                    val total = "%.0f".format(Locale.US, count * expS)
+                                    AppLog.i("astro", "RAW pronto: ${rst.added} sub-pilhas, ${rst.rejected} rejeitadas")
+                                    return@guard ui.done(uri, "Céu salvo (RAW): $count quadros (${total}s de luz) em ${rst.added} sub-pilhas$suffix")
+                                }
                                 val st = stacker ?: return@guard ui.done(null, "Nada para empilhar")
                                 val bmp = st.result(s.astroLightPollution, s.astroStretch)
                                     ?: return@guard ui.done(null, "Falha ao montar a imagem")

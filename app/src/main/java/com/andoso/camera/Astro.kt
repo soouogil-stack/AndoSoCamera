@@ -382,6 +382,8 @@ object Finishing {
         }
     }
 
+    fun percentileOf(hist: IntArray, total: Int, p: Float): Float = percentileN(hist, total, p)
+
     private fun percentileN(hist: IntArray, total: Int, p: Float): Float {
         val target = (total * p).toInt()
         var acc = 0

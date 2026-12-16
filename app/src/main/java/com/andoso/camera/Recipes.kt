@@ -64,7 +64,7 @@ object Recipes {
 
     private fun applyAstro(s: Settings, caps: Caps?) {
         val city = s.skyPlace == SkyPlace.CIDADE
-        s.astroGapSec = 0f; s.astroFast = true
+        s.astroGapSec = 0f; s.astroFast = true; s.astroRaw = true
         s.astroLightPollution = city; s.astroStretch = true
         s.astroTrailTail = false; s.astroSaveDng = false; s.astroHalfRes = false
         s.astroWb = WbPreset.NOITE; s.astroNoiseReductionOff = true
@@ -145,6 +145,7 @@ object Recipes {
             F("wb", { it.astroWb.name }, { s, v -> WbPreset.values().firstOrNull { it.name == v }?.let { s.astroWb = it } }),
             b("nr", { it.astroNoiseReductionOff }, { s, v -> s.astroNoiseReductionOff = v }),
             b("fast", { it.astroFast }, { s, v -> s.astroFast = v }),
+            b("raw", { it.astroRaw }, { s, v -> s.astroRaw = v }),
             i("mmin", { it.meteorMinutes }, { s, v -> s.meteorMinutes = v }),
             i("msens", { it.meteorSens }, { s, v -> s.meteorSens = v }), timer)
         Mode.LUA -> listOf(

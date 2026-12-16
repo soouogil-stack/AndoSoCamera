@@ -98,6 +98,21 @@ object Diagnostics {
             append("Visor: ${map?.getOutputSizes(SurfaceTexture::class.java)?.take(6)?.joinToString { "${it.width}x${it.height}" }}\n")
             val pw = c.jpegSize().width
             append("NPF (estrelas pontuais): ${"%.1f".format(Locale.US, c.npfSeconds(pw))} s nesta resolução\n")
+            // procura comandos do fabricante ligados a exposição longa (MediaTek/Motorola)
+            val words = listOf("expos", "shutter", "long", "night", "astro", "star", "sensor.time", "aetime", "frame")
+            fun pick(keys: List<String>) = keys.filter { k -> !k.startsWith("android.") && words.any { k.lowercase().contains(it) } }.distinct()
+            val req = try { pick(ch.availableCaptureRequestKeys.map { it.name }) } catch (_: Exception) { emptyList() }
+            val chars = try { pick(ch.keys.map { it.name }) } catch (_: Exception) { emptyList() }
+            val sess = try { pick(ch.availableSessionKeys.map { it.name }) } catch (_: Exception) { emptyList() }
+            append("Comandos do fabricante (pedido): ${if (req.isEmpty()) "nenhum" else req.take(25).joinToString()}\n")
+            if (sess.isNotEmpty()) append("Comandos do fabricante (sessão): ${sess.take(15).joinToString()}\n")
+            if (chars.isNotEmpty()) append("Características do fabricante: ${chars.take(15).joinToString()}\n")
+            val allVendor = try { ch.availableCaptureRequestKeys.count { !it.name.startsWith("android.") } } catch (_: Exception) { 0 }
+            append("Total de comandos do fabricante no pedido: $allVendor\n")
+            if (allVendor > 0) {
+                val names = ch.availableCaptureRequestKeys.map { it.name }.filter { !it.startsWith("android.") }.sorted()
+                append("Lista completa: ${names.take(400).joinToString()}\n")
+            }
         }
     }
 
