@@ -61,7 +61,7 @@ object SkyForecast {
         if (code != 200) { c.disconnect(); throw RuntimeException("previsão respondeu HTTP $code") }
         val body = c.inputStream.bufferedReader().readText()
         c.disconnect()
-        val place = Places.name(ctx, lat, lon)
+        val place = Places.name(ctx, lat, lon, withHood = true)
         val j = JSONObject(body).put("_lat", lat).put("_lon", lon).put("_fetched", System.currentTimeMillis()).put("_place", place)
         cacheFile(ctx).writeText(j.toString())
         return parse(j)
@@ -152,24 +152,25 @@ class CeuActivity : Activity() {
         refresh()
     }
 
-    private fun location(): Pair<Double, Double>? {
-        Diario.lastLocation?.let { return Pair(it.latitude, it.longitude) }
-        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
-            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
-        return try {
-            val lm = getSystemService(android.location.LocationManager::class.java)
-            listOf(android.location.LocationManager.GPS_PROVIDER, android.location.LocationManager.NETWORK_PROVIDER, android.location.LocationManager.FUSED_PROVIDER)
-                .mapNotNull { try { lm.getLastKnownLocation(it) } catch (_: Exception) { null } }
-                .maxByOrNull { it.time }?.let { Pair(it.latitude, it.longitude) }
-        } catch (_: SecurityException) { null }
-    }
-
     private fun refresh() {
-        val ll = location()
-        if (ll == null) {
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+            checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION), 3)
             return
         }
+        if (SkyForecast.cached(this) == null) { content.removeAllViews(); header("Achando onde você está…") }
+        else android.widget.Toast.makeText(this, "Achando onde você está…", android.widget.Toast.LENGTH_SHORT).show()
+        Loc.fresh(this) { loc ->
+            if (loc == null) {
+                content.removeAllViews()
+                header("Não achei sua localização. Ligue a localização do celular e toque em Atualizar.")
+                return@fresh
+            }
+            fetchFor(loc.latitude to loc.longitude)
+        }
+    }
+
+    private fun fetchFor(ll: Pair<Double, Double>) {
         worker.execute {
             try {
                 val d = SkyForecast.fetch(this, ll.first, ll.second)
@@ -189,8 +190,8 @@ class CeuActivity : Activity() {
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode == 3) {
-            if (location() != null) refresh()
-            else { content.removeAllViews(); header("Preciso da sua localização para a previsão. Abra o Google Maps um instante (para o GPS achar você) e volte aqui.") }
+            if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) refresh()
+            else { content.removeAllViews(); header("Preciso da sua localização para a previsão do lugar onde você está.") }
         }
     }
 
@@ -305,5 +306,79 @@ class CeuActivity : Activity() {
         }
         c.addView(t("nuvens = baixas/médias/altas", 10f, 0xFF888888.toInt()).apply { typeface = Typeface.DEFAULT })
         content.addView(c)
+    }
+}
+
+/** Posição do celular para a previsão: pede uma nova ao GPS/rede na hora; se demorar, usa a última guardada. */
+object Loc {
+    private fun granted(ctx: Context) =
+        ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    fun lastKnown(ctx: Context): android.location.Location? {
+        Diario.lastLocation?.takeIf { System.currentTimeMillis() - it.time < 5 * 60_000L }?.let { return it }
+        if (!granted(ctx)) return null
+        return try {
+            val lm = ctx.getSystemService(android.location.LocationManager::class.java)
+            lm.getProviders(true).mapNotNull { p -> try { lm.getLastKnownLocation(p) } catch (_: Exception) { null } }
+                .maxByOrNull { it.time }
+        } catch (_: SecurityException) { null }
+    }
+
+    /** Entrega uma posição nova (até [timeoutMs]) na thread principal; null se não houver permissão nem posição. */
+    fun fresh(ctx: Context, timeoutMs: Long = 10_000L, done: (android.location.Location?) -> Unit) {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        Diario.lastLocation?.takeIf { System.currentTimeMillis() - it.time < 60_000L }?.let { l -> main.post { done(l) }; return }
+        if (!granted(ctx)) { main.post { done(null) }; return }
+        val lm = ctx.getSystemService(android.location.LocationManager::class.java)
+        val cancel = android.os.CancellationSignal()
+        var finished = false
+        fun finish(l: android.location.Location?) {
+            if (finished) return
+            finished = true
+            cancel.cancel()
+            done(l ?: lastKnown(ctx))
+        }
+        val providers = try { lm.getProviders(true) } catch (_: Exception) { emptyList<String>() }
+            .sortedBy { when (it) { "fused" -> 0; android.location.LocationManager.GPS_PROVIDER -> 1; else -> 2 } }
+        if (providers.isEmpty()) { main.post { finish(null) }; return }
+        for (p in providers) {
+            try {
+                lm.getCurrentLocation(p, cancel, { r -> main.post(r) }) { l -> if (l != null) finish(l) }
+            } catch (_: Exception) {}
+        }
+        main.postDelayed({ finish(null) }, timeoutMs)
+    }
+
+    fun km(aLat: Double, aLon: Double, bLat: Double, bLon: Double): Double {
+        val r = FloatArray(1)
+        android.location.Location.distanceBetween(aLat, aLon, bLat, bLon, r)
+        return r[0] / 1000.0
+    }
+}
+
+/** Mantém a previsão do selo do Astro em dia: atualiza se ficou velha ou se você mudou de lugar. */
+object SkyAuto {
+    private val worker = Executors.newSingleThreadExecutor()
+    @Volatile private var lastTry = 0L
+
+    fun refreshIfNeeded(ctx: Context, updated: () -> Unit) {
+        val now = System.currentTimeMillis()
+        if (now - lastTry < 15 * 60_000L) return
+        lastTry = now
+        Loc.fresh(ctx.applicationContext, 8_000L) { loc ->
+            loc ?: return@fresh
+            val c = SkyForecast.cached(ctx)
+            val far = c == null || Loc.km(c.lat, c.lon, loc.latitude, loc.longitude) > 20.0
+            val old = c == null || now - c.fetched > 3 * 3600_000L
+            if (!far && !old) return@fresh
+            worker.execute {
+                try {
+                    SkyForecast.fetch(ctx.applicationContext, loc.latitude, loc.longitude)
+                    AppLog.i("ceu", "selo atualizado sozinho (${if (far) "outro lugar" else "previsão velha"})")
+                    android.os.Handler(android.os.Looper.getMainLooper()).post(updated)
+                } catch (e: Exception) { AppLog.i("ceu", "selo: sem internet para atualizar") }
+            }
+        }
     }
 }

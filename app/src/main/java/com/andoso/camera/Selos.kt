@@ -26,14 +26,17 @@ object Places {
     private val cache = HashMap<String, String>()
 
     @Suppress("DEPRECATION")
-    fun name(ctx: Context, lat: Double, lon: Double): String {
+    /** Nome do lugar: cidade (assinatura e carimbo) ou, com [withHood], bairro e cidade (previsão). */
+    fun name(ctx: Context, lat: Double, lon: Double, withHood: Boolean = false): String {
         if (lat.isNaN()) return ""
-        val key = String.format(Locale.US, "%.2f,%.2f", lat, lon)
+        val key = String.format(Locale.US, "%.3f,%.3f,%b", lat, lon, withHood)
         synchronized(cache) { cache[key]?.let { return it } }
         val n = try {
             if (!Geocoder.isPresent()) "" else {
                 val a = Geocoder(ctx, Locale("pt", "BR")).getFromLocation(lat, lon, 1)?.firstOrNull()
-                a?.locality ?: a?.subAdminArea ?: a?.subLocality ?: ""
+                val city = a?.locality ?: a?.subAdminArea
+                val hood = if (withHood) a?.subLocality?.takeIf { it != city } else null
+                listOfNotNull(hood, city).joinToString(", ")
             }
         } catch (_: Exception) { "" }
         if (n.isNotEmpty()) synchronized(cache) { cache[key] = n }

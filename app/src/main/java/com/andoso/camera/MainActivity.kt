@@ -159,6 +159,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         }
         orientationListener.enable()
         if (::skyBadge.isInitialized) updateSkyBadge()
+        if (mode == Mode.ASTRO) SkyAuto.refreshIfNeeded(this) { if (::skyBadge.isInitialized) updateSkyBadge() }
         if (hasCameraPermission()) startCamera()
         main.post(statusTick)
         main.post(analyzeTick)
@@ -558,6 +559,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         engine.mode = m
         engine.focusLoupe = false
         prepareModeSettings()
+        if (m == Mode.ASTRO) SkyAuto.refreshIfNeeded(this) { updateSkyBadge() }
         highlightMode()
         val kind = kindFor(m)
         val needRaw = (m == Mode.PRO && settings.proRaw) || (m == Mode.ASTRO && settings.astroSaveDng)
