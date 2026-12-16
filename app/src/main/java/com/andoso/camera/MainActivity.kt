@@ -1355,6 +1355,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                 else -> roll
             }
             overlay.levelDeg = -deg
+            overlay.levelRoll = roll
             overlay.invalidate()
         }
         override fun onAccuracyChanged(s: Sensor?, a: Int) {}

@@ -20,6 +20,7 @@ class OverlayView(ctx: Context) : View(ctx) {
     var horizon = 1f            // fração da cena (de cima) que é céu; <1 desenha a linha
     var showHorizon = false
     var levelDeg: Float? = null // inclinação (graus) para o nível da Paisagem
+    var levelRoll = 0f          // ângulo do horizonte na tela (já conta o celular deitado)
     var deviceOrientation = 0
     private var focusX = -1f
     private var focusY = -1f
@@ -66,13 +67,16 @@ class OverlayView(ctx: Context) : View(ctx) {
             val ok = abs(deg) < 1f
             levelPaint.color = if (ok) Color.argb(230, 90, 220, 120) else Color.argb(200, 255, 255, 255)
             c.save()
-            c.rotate(-deg, w / 2, h / 2)
+            c.rotate(levelRoll, w / 2, h / 2)
             c.drawLine(w * 0.3f, h / 2, w * 0.45f, h / 2, levelPaint)
             c.drawLine(w * 0.55f, h / 2, w * 0.7f, h / 2, levelPaint)
             c.restore()
             if (!ok) {
+                // marca fixa do meio, alinhada à borda do celular (de pé ou deitado)
                 levelPaint.color = Color.argb(150, 255, 255, 255)
-                c.drawLine(w * 0.47f, h / 2, w * 0.53f, h / 2, levelPaint)
+                c.save(); c.rotate(-deviceOrientation.toFloat(), w / 2, h / 2)
+                c.drawLine(w / 2 - w * 0.03f, h / 2, w / 2 + w * 0.03f, h / 2, levelPaint)
+                c.restore()
             }
         }
         histogram?.let { hist ->
