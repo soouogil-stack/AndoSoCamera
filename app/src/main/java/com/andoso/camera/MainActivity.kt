@@ -1325,10 +1325,14 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     // ------------------------------------------------------------------ miniatura e galeria
 
     private fun loadThumb(uri: Uri) {
-        engine.proc.execute {
-            val b = try { contentResolver.loadThumbnail(uri, Size(200, 200), null) } catch (_: Exception) { null }
-            runOnUiThread { b?.let { thumb.setImageBitmap(it) } }
-        }
+        // o app pode estar fechando quando o vídeo termina de salvar: aí só ignora a miniatura
+        if (isFinishing || isDestroyed || engine.proc.isShutdown) return
+        try {
+            engine.proc.execute {
+                val b = try { contentResolver.loadThumbnail(uri, Size(200, 200), null) } catch (_: Exception) { null }
+                runOnUiThread { if (!isDestroyed) b?.let { thumb.setImageBitmap(it) } }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {}
     }
 
     private fun openLast() {
