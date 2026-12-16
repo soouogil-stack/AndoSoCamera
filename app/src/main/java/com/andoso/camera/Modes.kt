@@ -93,9 +93,9 @@ class Settings {
     // Foco infinito calibrado por lente (dioptrias)
     var infinityCal: MutableMap<String, Float> = mutableMapOf()
 
-    // Tela vermelha noturna
-    var redMode = false
-    var redAuto = true          // liga sozinha no modo Astro
+    // Receitas: lugar do céu (Astro) e cena do timelapse
+    var skyPlace = SkyPlace.CIDADE
+    var tlScene = TlScene.NUVENS
 
     // Timer antes de fotografar (s) e modo de vídeo no Auto
     var timerSec = 0

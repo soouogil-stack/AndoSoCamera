@@ -75,12 +75,18 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private lateinit var jobText: TextView
     private lateinit var jobImage: ImageView
     private lateinit var countdown: TextView
-    private lateinit var redLayer: View
     private lateinit var recipeScroll: HorizontalScrollView
     private lateinit var recipeRow: LinearLayout
     private lateinit var recipeHost: LinearLayout
     private lateinit var helpBtn: TextView
-    private lateinit var panelCard: FrameLayout
+    private lateinit var ajustesBtn: TextView
+    private lateinit var sheetHead: LinearLayout
+    private lateinit var sheetTitle: TextView
+    private lateinit var sheetStatus: TextView
+    private lateinit var sheetReset: TextView
+    /** O modo está com ajustes da pessoa (não a receita recomendada). */
+    private var modeCustom = false
+    private lateinit var panelCard: LinearLayout
     private lateinit var modeScroll: HorizontalScrollView
     private lateinit var topIcons: LinearLayout
     private lateinit var skyBadge: TextView
@@ -91,7 +97,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     /** Tela limpa (toque duplo, ou sozinha durante a gravação). */
     private var uiHidden = false
     private val helpTexts = ArrayList<String>()
-    private val collapsePanel = Runnable { if (panelOpen != null) { panelOpen = null; applyPanel() } }
+    private val collapsePanel = Runnable { if (panelOpen != null && panelOpen != "*") { panelOpen = null; applyPanel() } }
 
     // Estado
     private var mode = Mode.AUTO
@@ -116,6 +122,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("ando", Context.MODE_PRIVATE)
         loadPrefs()
+        prepareModeSettings()
         engine = CameraEngine(this, settings, this)
         jobs = Jobs(this, engine)
         sensors = getSystemService(SensorManager::class.java)
@@ -241,6 +248,23 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                 uiHidden = !uiHidden; updateChrome()
                 return true
             }
+            var evAcc = 0f
+            override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+                if (mode != Mode.AUTO && mode != Mode.PRO && mode != Mode.PAISAGEM) return false
+                if (kotlin.math.abs(dy) < kotlin.math.abs(dx)) return false
+                val c = engine.caps ?: return false
+                if (c.aeCompRange.upper <= c.aeCompRange.lower) return false
+                evAcc += dy
+                val stepPx = Ui.dp(this@MainActivity, 36).toFloat()
+                while (kotlin.math.abs(evAcc) >= stepPx) {
+                    val dir = if (evAcc > 0) 1 else -1
+                    evAcc -= dir * stepPx
+                    settings.evIndex = (settings.evIndex + dir).coerceIn(c.aeCompRange.lower, c.aeCompRange.upper)
+                    engine.refresh()
+                    toastEv(c)
+                }
+                return true
+            }
             override fun onLongPress(e: MotionEvent) {
                 if (scaleDetector.isInProgress) return
                 settings.grid = !settings.grid; overlay.grid = settings.grid; overlay.invalidate()
@@ -313,8 +337,32 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         // Parte de baixo: ajuste aberto, receita do modo, lentes, modos e botões
         panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(6), 0, dp(6)) }
         panelScroll = MaxHeightScrollView(this).apply { addView(panel) }
-        panelCard = FrameLayout(this).apply {
-            background = Ui.rounded(0xE00A0E1E.toInt(), dp(18).toFloat())
+        sheetTitle = Ui.text(this, "", 16f, Color.WHITE, true)
+        sheetStatus = Ui.text(this, "", 12f, 0xB3FFFFFF.toInt())
+        sheetReset = Ui.chip(this, "Restaurar recomendado") { restoreRecipe() }
+        fun headChip(t: String, desc: String, click: () -> Unit) = Ui.text(this, t, 15f, Color.WHITE, true).apply {
+            gravity = Gravity.CENTER; contentDescription = desc
+            background = Ui.rounded(0x33FFFFFF, dp(18).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(8) }
+            setOnClickListener { click() }
+        }
+        helpBtn = headChip("?", "Como funciona") { showHelp() }
+        sheetHead = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(10), dp(4))
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                addView(sheetTitle, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                addView(helpBtn)
+                addView(headChip("✕", "Fechar") { panelOpen = null; applyPanel() })
+            })
+            addView(sheetStatus, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(2) })
+            addView(sheetReset, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+        }
+        panelCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = Ui.rounded(0xEE0A0E1E.toInt(), dp(18).toFloat())
+            addView(sheetHead)
             addView(panelScroll)
             visibility = View.GONE
         }
@@ -326,17 +374,18 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             isHorizontalScrollBarEnabled = false
             addView(recipeRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
         }
-        helpBtn = Ui.text(this, "?", 16f, Color.WHITE, true).apply {
+        ajustesBtn = Ui.text(this, "", 13f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
+            setPadding(dp(14), 0, dp(14), 0)
             background = Ui.rounded(0xB30A0E1E.toInt(), dp(22).toFloat())
-            contentDescription = "Como funciona"
-            setOnClickListener { showHelp() }
+            contentDescription = "Ajustes do modo"
+            setOnClickListener { panelOpen = if (panelOpen == "*") null else "*"; applyPanel() }
         }
         recipeHost = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER
             setPadding(dp(12), dp(4), dp(12), dp(4))
             addView(recipeScroll, LinearLayout.LayoutParams(0, dp(44), 1f))
-            addView(helpBtn, LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginStart = dp(6) })
+            addView(ajustesBtn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(44)).apply { marginStart = dp(6) })
         }
         lensRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
         modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -377,13 +426,6 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         root.addView(bottom, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
 
         // Camada vermelha da visão noturna (multiplica tudo por vermelho, sem bloquear os toques)
-        redLayer = View(this).apply {
-            setBackgroundColor(Color.rgb(255, 30, 20))
-            setLayerType(View.LAYER_TYPE_HARDWARE, Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.MULTIPLY) })
-            visibility = View.GONE
-            isClickable = false; isFocusable = false
-        }
-        root.addView(redLayer, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         root.setOnApplyWindowInsetsListener { _, insets ->
             val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
@@ -393,10 +435,9 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             insets
         }
         setContentView(root)
-        root.post { panelScroll.maxHeight = (root.height * 0.32f).toInt() }
+        root.post { panelScroll.maxHeight = (root.height * 0.42f).toInt() }
         highlightMode()
         buildPanel()
-        applyRed()
     }
 
     private fun sizePreview(ps: Size) {
@@ -428,9 +469,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             .setTitle("Tipo de foto do céu")
             .setItems(subs.map { "${it.title} — ${desc[it] ?: ""}" }.toTypedArray()) { _, i ->
                 settings.astroSub = subs[i]
-                if (settings.astroSub == AstroSub.TIMELAPSE && settings.astroFrames < 30) settings.astroFrames = 120
-                if (settings.astroSub == AstroSub.CEU && settings.astroFrames > AstroStacker.MAX_FRAMES) settings.astroFrames = 150
-                if (settings.astroSub == AstroSub.RASTRO && settings.astroFrames < 60) settings.astroFrames = 600
+                prepareModeSettings()
+                if (!frontActive) defaultLensFor(mode)?.let { selectLens(it, kindFor(mode), forceReconfig = true) }
                 highlightMode(); buildPanel()
             }.show()
     }
@@ -464,10 +504,10 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         if (lenses.isEmpty()) return null
         val main = lenses.firstOrNull { it.label == "1x" }
             ?: lenses.minByOrNull { kotlin.math.abs(it.zoomRatio - 1f) + if (it.equivFocal > 40f) 10f else 0f }
-        return when (m) {
-            Mode.CAMINHADA, Mode.PAISAGEM, Mode.ASTRO -> lenses.minByOrNull { it.equivFocal } ?: main
-            Mode.LUA -> lenses.maxByOrNull { it.equivFocal } ?: main
-            else -> main
+        return when (Recipes.lens(m, settings)) {
+            Recipes.Lens.WIDE -> lenses.minByOrNull { it.equivFocal } ?: main
+            Recipes.Lens.TELE -> lenses.maxByOrNull { it.equivFocal } ?: main
+            Recipes.Lens.MAIN -> main
         }
     }
 
@@ -504,6 +544,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         mode = m
         engine.mode = m
         engine.focusLoupe = false
+        prepareModeSettings()
         highlightMode()
         val kind = kindFor(m)
         val needRaw = (m == Mode.PRO && settings.proRaw) || (m == Mode.ASTRO && settings.astroSaveDng)
@@ -514,7 +555,6 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         buildPanel()
         updateShutter()
         updateSensors()
-        applyRed()
         updateChrome()
         AppLog.i("ui", "modo ${m.title}")
     }
@@ -524,6 +564,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private fun buildPanel() {
         panel.removeAllViews()
         helpTexts.clear()
+        lastKey = null
         val c = engine.caps
         overlay.histogram = null; overlay.mask = null
         overlay.showHorizon = mode == Mode.ASTRO && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.METEOROS)
@@ -561,23 +602,50 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     // ------------------------------------------------------------------ painel recolhido + receita
 
-    private fun add(key: String, v: View) { v.tag = key; panel.addView(v) }
+    private val sectionNames = mapOf(
+        "place" to "Onde você está", "scene" to "Cena", "kind" to "Foto ou vídeo", "color" to "Cor do vídeo",
+        "stab" to "Estabilização", "res" to "Resolução", "opts" to "Opções", "interval" to "Intervalo entre fotos",
+        "wb" to "Cor da luz", "tools" to "Ferramentas do visor", "more" to "Mais opções", "time" to "Duração",
+        "focus" to "Foco", "timer" to "Timer", "exp" to "Exposição", "frames" to "Quantidade", "horizon" to "Horizonte",
+        "iso" to "Sensibilidade", "sh" to "Obturador", "ev" to "Brilho", "zoom" to "Zoom")
+    private var lastKey: String? = null
+
+    private fun add(key: String, v: View) {
+        if (key != lastKey) {
+            lastKey = key
+            sectionNames[key]?.let { name ->
+                panel.addView(Ui.text(this, name.uppercase(Locale("pt", "BR")), 11f, 0x99FFFFFF.toInt(), true).apply {
+                    tag = "#$key"; setPadding(Ui.dp(this@MainActivity, 14), Ui.dp(this@MainActivity, 10), 0, Ui.dp(this@MainActivity, 2))
+                    letterSpacing = 0.08f
+                })
+            }
+        }
+        v.tag = key; panel.addView(v)
+    }
     private fun addHelp(v: TextView) { helpTexts += v.text.toString() }
     @Suppress("UNUSED_PARAMETER") private fun addHidden(v: View) {}
 
-    /** Mostra só o ajuste aberto (ou todos, ou nenhum). */
+    /** Mostra só o ajuste tocado na linha de valores, ou o menu completo ("*"), ou nada. */
     private fun applyPanel() {
         val open = panelOpen
+        val full = open == "*"
         var any = false
         for (i in 0 until panel.childCount) {
             val v = panel.getChildAt(i)
-            val show = open != null && (open == "*" || v.tag == open)
+            val tag = v.tag as? String
+            val show = when {
+                open == null -> false
+                tag != null && tag.startsWith("#") -> full
+                else -> full || tag == open
+            }
             v.visibility = if (show) View.VISIBLE else View.GONE
             if (show) any = true
         }
-        panelCard.visibility = if (any && !uiHidden && !engine.recording && !engine.busy) View.VISIBLE else View.GONE
+        sheetHead.visibility = if (full) View.VISIBLE else View.GONE
+        if (full) updateSheetHead()
+        panelCard.visibility = if ((any || full) && !uiHidden && !engine.recording && !engine.busy) View.VISIBLE else View.GONE
         main.removeCallbacks(collapsePanel)
-        if (any) main.postDelayed(collapsePanel, 7000)
+        if (any && !full) main.postDelayed(collapsePanel, 7000)
         updateRecipe()
     }
 
@@ -618,11 +686,13 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                 timer()
             }
             Mode.TIMELAPSE -> {
+                out += settings.tlScene.title to "scene"
                 out += "a cada ${if (settings.tlIntervalSec < 1) "½" else settings.tlIntervalSec.toInt().toString()} s" to "interval"
                 if (settings.tlLockAe) out += "AE travado" to "opts"
                 if (settings.tlUhd) out += "4K" to "opts"
             }
             Mode.ASTRO -> {
+                out += settings.skyPlace.title to "place"
                 out += Fmt.shutter(if (c != null) minOf(settings.astroExposureNs, c.maxExposureNs) else settings.astroExposureNs) to "exp"
                 out += "ISO ${settings.astroIso}" to "iso"
                 if (settings.astroSub == AstroSub.METEOROS) {
@@ -645,7 +715,6 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                 timer()
             }
         }
-        out += "Mais ▾" to "*"
         return out
     }
 
@@ -665,7 +734,66 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                 setOnClickListener { openPanel(key) }
             })
         }
-        helpBtn.visibility = if (helpTexts.isEmpty()) View.GONE else View.VISIBLE
+        checkCustom()
+    }
+
+    // ------------------------------------------------------------------ receitas
+
+    /** Põe no modo atual os ajustes guardados da pessoa, ou a receita recomendada. */
+    private fun prepareModeSettings() {
+        modeCustom = Recipes.load(prefs, settings, mode)
+        if (!modeCustom) Recipes.apply(settings, mode, if (::engine.isInitialized) engine.caps else null)
+        settings.evIndex = 0   // brilho é do momento (deslizar na tela), começa sempre no meio
+    }
+
+    /** Compara com a receita: se a pessoa mudou algo, guarda; se voltou ao recomendado, esquece. */
+    private fun checkCustom() {
+        if (!::engine.isInitialized || engine.caps == null) { updateAjustesBtn(); return }
+        val c = Recipes.isCustom(settings, mode, engine.caps)
+        if (c != modeCustom || c) Recipes.save(prefs, settings, mode, c)
+        modeCustom = c
+        updateAjustesBtn()
+    }
+
+    private fun updateAjustesBtn() {
+        if (!::ajustesBtn.isInitialized) return
+        val c = modeCustom
+        val txt = android.text.SpannableStringBuilder("⚙\uFE0E  Ajustes")
+        if (c) {
+            val st = txt.length
+            txt.append("  ●")
+            txt.setSpan(android.text.style.ForegroundColorSpan(Ui.ACCENT), st, txt.length, 0)
+        }
+        ajustesBtn.text = txt
+        ajustesBtn.contentDescription = if (c) "Ajustes do modo, alterados por você" else "Ajustes do modo"
+        if (panelOpen == "*") updateSheetHead()
+        recipeScroll.visibility = if (recipeRow.childCount == 0) View.INVISIBLE else View.VISIBLE
+    }
+
+    private fun updateSheetHead() {
+        val sub = if (mode == Mode.ASTRO) " · ${settings.astroSub.title}" else ""
+        sheetTitle.text = "Ajustes · ${mode.title}$sub"
+        sheetStatus.text = if (modeCustom) "Você alterou estes ajustes. Eles ficam guardados neste modo."
+            else "Ajustes recomendados para este modo."
+        sheetReset.visibility = if (modeCustom) View.VISIBLE else View.GONE
+    }
+
+    private fun restoreRecipe() {
+        Recipes.apply(settings, mode, engine.caps)
+        modeCustom = false
+        Recipes.save(prefs, settings, mode, false)
+        if (!frontActive) defaultLensFor(mode)?.let { selectLens(it, kindFor(mode), forceReconfig = true) }
+        else engine.reconfigure(kindFor(mode))
+        buildPanel()
+        panelOpen = "*"; applyPanel()
+        updateShutter()
+        toast("Ajustes recomendados de volta")
+    }
+
+    private var evToast: Toast? = null
+    private fun toastEv(c: Caps) {
+        evToast?.cancel()
+        evToast = Toast.makeText(this, "Brilho ${String.format(Locale.US, "%+.1f", settings.evIndex * c.aeCompStep)}", Toast.LENGTH_SHORT).also { it.show() }
     }
 
     private fun astroTotalSec(): Long {
@@ -677,10 +805,9 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     }
 
     private fun showHelp() {
-        if (helpTexts.isEmpty()) return
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("${mode.title}: como funciona")
-            .setMessage(helpTexts.joinToString("\n\n"))
+            .setMessage((listOf(Recipes.why(mode, settings)) + helpTexts).joinToString("\n\n"))
             .setPositiveButton("OK", null).show()
     }
 
@@ -718,14 +845,6 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         updateSkyBadge()
     }
 
-    /** Tela vermelha: ligada à mão, ou sozinha no Astro. */
-    private fun applyRed() {
-        val on = settings.redMode || (settings.redAuto && mode == Mode.ASTRO)
-        redLayer.visibility = if (on) View.VISIBLE else View.GONE
-        val lp = window.attributes
-        lp.screenBrightness = if (on) 0.05f else WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
-        window.attributes = lp
-    }
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (panelOpen != null && ev.actionMasked == MotionEvent.ACTION_DOWN) {
@@ -835,6 +954,15 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     }
 
     private fun buildTimelapse(c: Caps) {
+        add("scene", HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(Ui.choice(this@MainActivity, TlScene.values().map { it.title }, settings.tlScene.ordinal) {
+                val sc = TlScene.values()[it]
+                settings.tlScene = sc; settings.tlIntervalSec = sc.interval; settings.tlLockAe = sc.lockAe
+                val keep = panelOpen
+                buildPanel(); panelOpen = keep; applyPanel()
+            })
+        })
         val opts = listOf(0.5f, 1f, 2f, 5f, 10f, 30f)
         add("interval", Ui.row(this, info("Intervalo:"),
             Ui.choice(this, opts.map { if (it < 1) "½s" else "${it.toInt()}s" }, opts.indexOf(settings.tlIntervalSec).coerceAtLeast(2)) {
@@ -856,6 +984,13 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             buildPanel()
         })
         SkyForecast.tonightSummary(this)?.let { addHelp(info(it)) }
+        add("place", Ui.choice(this, SkyPlace.values().map { it.title }, settings.skyPlace.ordinal) {
+            settings.skyPlace = SkyPlace.values()[it]
+            prefs.edit().putString("sky_place", settings.skyPlace.name).apply()
+            prepareModeSettings()
+            val keep = panelOpen
+            buildPanel(); panelOpen = keep; applyPanel()
+        })
         if (settings.astroSub == AstroSub.METEOROS) { buildMeteors(c); return }
         val pw = c.jpegSize().width / (if (settings.astroHalfRes) 2 else 1)
         val npf = c.npfSeconds(pw, engine.currentZoom())
@@ -1236,18 +1371,12 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     // ------------------------------------------------------------------ tela vermelha
 
-    private fun setRedMode(on: Boolean) {
-        settings.redMode = on
-        applyRed()
-    }
 
     // ------------------------------------------------------------------ ajustes e diagnóstico
 
     private fun showSettings() {
-        val red = when { settings.redMode -> "sempre"; settings.redAuto -> "automática no Astro"; else -> "desligada" }
         val items = arrayOf(
             "Grade: ${if (settings.grid) "ligada" else "desligada"}  (atalho: segure o dedo na tela)",
-            "Tela vermelha (noite): $red",
             "Tela limpa  (atalho: toque duas vezes na tela)",
             "Diário do Peregrino", "Céu de hoje (previsão)", "Ícone do app", "Diagnóstico e relatório",
             "Informações da câmera", "Instagram @a.n.d.o_so", "Sobre")
@@ -1256,23 +1385,14 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> { settings.grid = !settings.grid; overlay.grid = settings.grid; overlay.invalidate(); savePrefs() }
-                    1 -> {
-                        // automática → sempre → desligada → automática
-                        when {
-                            settings.redMode -> { settings.redMode = false; settings.redAuto = false }
-                            settings.redAuto -> { settings.redMode = true }
-                            else -> { settings.redAuto = true }
-                        }
-                        applyRed(); savePrefs()
-                    }
-                    2 -> { uiHidden = true; updateChrome(); toast("Toque duas vezes na tela para ver os controles") }
-                    3 -> openDiary()
-                    4 -> startActivity(Intent(this, CeuActivity::class.java))
-                    5 -> chooseIcon()
-                    6 -> showDiagnostics()
-                    7 -> showCameraInfo()
-                    8 -> openInstagram()
-                    9 -> showAbout()
+                    1 -> { uiHidden = true; updateChrome(); toast("Toque duas vezes na tela para ver os controles") }
+                    2 -> openDiary()
+                    3 -> startActivity(Intent(this, CeuActivity::class.java))
+                    4 -> chooseIcon()
+                    5 -> showDiagnostics()
+                    6 -> showCameraInfo()
+                    7 -> openInstagram()
+                    8 -> showAbout()
                 }
             }.show()
     }
@@ -1447,7 +1567,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         val p = getSharedPreferences("ando", Context.MODE_PRIVATE)
         for ((k, v) in p.all) if (k.startsWith("cal_") && v is Float) settings.infinityCal[k.removePrefix("cal_")] = v
         settings.grid = p.getBoolean("grid", true)
-        settings.redAuto = p.getBoolean("red_auto", true)
+        settings.skyPlace = SkyPlace.values().firstOrNull { it.name == p.getString("sky_place", null) } ?: SkyPlace.CIDADE
         settings.astroIso = p.getInt("astroIso", settings.astroIso)
         settings.astroExposureNs = p.getLong("astroExp", settings.astroExposureNs)
         settings.astroFrames = p.getInt("astroFrames", settings.astroFrames)
@@ -1459,7 +1579,6 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         val e = prefs.edit()
         for ((k, v) in settings.infinityCal) e.putFloat("cal_$k", v)
         e.putBoolean("grid", settings.grid)
-        e.putBoolean("red_auto", settings.redAuto)
         e.putInt("astroIso", settings.astroIso)
         e.putLong("astroExp", settings.astroExposureNs)
         e.putInt("astroFrames", settings.astroFrames)

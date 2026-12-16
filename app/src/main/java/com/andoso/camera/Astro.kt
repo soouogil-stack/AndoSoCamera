@@ -161,15 +161,16 @@ class AstroStacker(
         val a = acc ?: return null
         val n = cnt!!
         val out = px?.takeIf { it.size == w * h } ?: IntArray(w * h)
+        // média em 1/16 de nível: a pilha ganha precisão, não joga fora (é isso que evita as faixas)
         for (i in 0 until w * h) {
             val cn = n[i].toInt()
-            if (cn == 0) { out[i] = 0xFF000000.toInt(); continue }
             val k = i * 3
-            out[i] = ImageOps.rgb(a[k] / cn, a[k + 1] / cn, a[k + 2] / cn)
+            if (cn == 0) { a[k] = 0; a[k + 1] = 0; a[k + 2] = 0; continue }
+            val half = cn / 2
+            a[k] = (a[k] * 16 + half) / cn; a[k + 1] = (a[k + 1] * 16 + half) / cn; a[k + 2] = (a[k + 2] * 16 + half) / cn
         }
         acc = null; cnt = null
-        if (lightPollution) Finishing.removeGradient(out, w, h, sky!!)
-        if (stretch) Finishing.stretch(out, w, h, sky!!)
+        Finishing.finish(a, w, h, sky!!, lightPollution, stretch, out)
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 
@@ -219,8 +220,14 @@ class TrailStacker(private val dark: DarkFrame?, private val sample: Int) {
         return small
     }
 
-    fun result(): Bitmap? {
+    /** Resultado; com [stretch] o rastro ganha um realce leve (na cidade ele saía quase preto). */
+    fun result(stretch: Boolean = true): Bitmap? {
         val o = out ?: return null
+        if (stretch) {
+            val hi = IntArray(w * h * 3)
+            for (i in o.indices) { val c = o[i]; hi[i * 3] = ImageOps.r(c) * 16; hi[i * 3 + 1] = ImageOps.g(c) * 16; hi[i * 3 + 2] = ImageOps.b(c) * 16 }
+            Finishing.finish(hi, w, h, SkyRegion(w, h, 1, 1f), false, true, o)
+        }
         return Bitmap.createBitmap(o, w, h, Bitmap.Config.ARGB_8888)
     }
 }
@@ -228,13 +235,39 @@ class TrailStacker(private val dark: DarkFrame?, private val sample: Int) {
 /** Acabamento: tira o brilho laranja/cinza da cidade e realça as estrelas. */
 object Finishing {
 
-    fun removeGradient(px: IntArray, w: Int, h: Int, sky: SkyRegion) {
-        val gx = 24
-        val gy = max(8, gx * h / w)
-        val cw = w.toFloat() / gx
-        val ch = h.toFloat() / gy
-        val bg = Array(3) { FloatArray(gx * gy) }
-        val hist = Array(3) { IntArray(256) }
+    private const val ONE = 16          // 1 nível de 8 bits = 16 unidades
+    private const val MAXV = 255 * ONE
+
+    /**
+     * Acabamento em alta precisão. [m] = w*h*3 valores em 1/16 de nível (0..4080).
+     * 1) tira o brilho da cidade com um fundo bem suave (sem blocos), só no céu;
+     * 2) realça o céu com ganho limitado (no máximo ~5x, para não inventar faixas);
+     * 3) volta para 8 bits com um pontilhado leve, que some com os degraus.
+     */
+    fun finish(m: IntArray, w: Int, h: Int, sky: SkyRegion, lightPollution: Boolean, stretch: Boolean, out: IntArray) {
+        if (lightPollution) removeGradient(m, w, h, sky)
+        val lut = if (stretch) stretchLuts(m, w, h, sky) else null
+        var seed = 0x2545F491
+        for (y in 0 until h) for (x in 0 until w) {
+            val i = y * w + x
+            val k = i * 3
+            val isSky = sky.isSky(x, y)
+            var r = m[k].coerceIn(0, MAXV); var g = m[k + 1].coerceIn(0, MAXV); var b = m[k + 2].coerceIn(0, MAXV)
+            if (lut != null && isSky) { r = lut[0][r]; g = lut[1][g]; b = lut[2][b] }
+            // pontilhado triangular de ±1 nível
+            seed = seed xor (seed shl 13); seed = seed xor (seed ushr 17); seed = seed xor (seed shl 5)
+            val d = ((seed and 15) + ((seed ushr 4) and 15)) - 15
+            out[i] = ImageOps.rgb(((r + d + 8) shr 4).coerceIn(0, 255), ((g + d + 8) shr 4).coerceIn(0, 255), ((b + d + 8) shr 4).coerceIn(0, 255))
+        }
+    }
+
+    private fun removeGradient(m: IntArray, w: Int, h: Int, sky: SkyRegion) {
+        val gx = 12
+        val gy = max(6, (gx * h + w / 2) / w)
+        val cw = w.toFloat() / gx; val ch = h.toFloat() / gy
+        val bins = MAXV + 1
+        val hist = Array(3) { IntArray(bins) }
+        val grid = Array(3) { FloatArray(gx * gy) { -1f } }
         for (cy in 0 until gy) for (cx in 0 until gx) {
             hist.forEach { it.fill(0) }
             var total = 0
@@ -245,81 +278,115 @@ object Finishing {
                 var x = x0
                 while (x < x1) {
                     if (sky.isSky(x, y)) {
-                        val c = px[y * w + x]
-                        hist[0][ImageOps.r(c)]++; hist[1][ImageOps.g(c)]++; hist[2][ImageOps.b(c)]++
+                        val k = (y * w + x) * 3
+                        hist[0][m[k].coerceIn(0, MAXV)]++; hist[1][m[k + 1].coerceIn(0, MAXV)]++; hist[2][m[k + 2].coerceIn(0, MAXV)]++
                         total++
                     }
-                    x += 3
+                    x += 4
                 }
-                y += 3
+                y += 4
             }
-            for (ch3 in 0..2) {
-                // fundo = mediana (as estrelas são poucas e não puxam a mediana)
-                bg[ch3][cy * gx + cx] = if (total < 20) -1f else percentile(hist[ch3], total, 0.5f)
+            // abaixo da mediana: estrelas e luzes não puxam o fundo para cima
+            if (total >= 40) for (c in 0..2) grid[c][cy * gx + cx] = percentileN(hist[c], total, 0.35f)
+        }
+        for (c in 0..2) {
+            val g = grid[c]
+            if (g.none { it >= 0 }) return
+            // células sem céu copiam a vizinha válida mais próxima (não a média da foto toda)
+            var guard = 0
+            while (g.any { it < 0 } && guard++ < gx + gy) {
+                val copy = g.copyOf()
+                for (cy in 0 until gy) for (cx in 0 until gx) {
+                    if (copy[cy * gx + cx] >= 0) continue
+                    var s = 0f; var n = 0
+                    for (dy in -1..1) for (dx in -1..1) {
+                        val xx = cx + dx; val yy = cy + dy
+                        if (xx in 0 until gx && yy in 0 until gy && copy[yy * gx + xx] >= 0) { s += copy[yy * gx + xx]; n++ }
+                    }
+                    if (n > 0) g[cy * gx + cx] = s / n
+                }
+            }
+            // suaviza a grade duas vezes
+            repeat(2) {
+                val copy = g.copyOf()
+                for (cy in 0 until gy) for (cx in 0 until gx) {
+                    var s = 0f; var n = 0f
+                    for (dy in -1..1) for (dx in -1..1) {
+                        val xx = cx + dx; val yy = cy + dy
+                        if (xx in 0 until gx && yy in 0 until gy) { val wt = if (dx == 0 && dy == 0) 2f else 1f; s += copy[yy * gx + xx] * wt; n += wt }
+                    }
+                    g[cy * gx + cx] = s / n
+                }
             }
         }
-        // células sem céu herdam a média das outras
-        for (ch3 in 0..2) {
-            val valid = bg[ch3].filter { it >= 0 }
-            val avg = if (valid.isEmpty()) 0f else valid.average().toFloat()
-            for (i in bg[ch3].indices) if (bg[ch3][i] < 0) bg[ch3][i] = avg
+        // fundo em baixa resolução (bicúbico), depois bilinear por pixel: sem degraus nem linhas de grade
+        val step = 8
+        val bw = (w + step - 1) / step + 1; val bh = (h + step - 1) / step + 1
+        val low = Array(3) { FloatArray(bw * bh) }
+        for (c in 0..2) for (by in 0 until bh) for (bx in 0 until bw) {
+            low[c][by * bw + bx] = bicubic(grid[c], gx, gy, (bx * step) / cw - 0.5f, (by * step) / ch - 0.5f)
         }
-        val pedestal = floatArrayOf(10f, 10f, 12f)
+        val ped = floatArrayOf(10f * ONE, 10f * ONE, 12f * ONE)
         for (y in 0 until h) {
-            val fy = ((y / ch) - 0.5f).coerceIn(0f, gy - 1f)
-            val iy = floor(fy).toInt().coerceAtMost(gy - 2).coerceAtLeast(0)
-            val ty = fy - iy
+            val fy = y.toFloat() / step; val iy = fy.toInt().coerceAtMost(bh - 2); val ty = fy - iy
             for (x in 0 until w) {
                 if (!sky.isSky(x, y)) continue
-                val fx = ((x / cw) - 0.5f).coerceIn(0f, gx - 1f)
-                val ix = floor(fx).toInt().coerceAtMost(gx - 2).coerceAtLeast(0)
-                val tx = fx - ix
-                val i = y * w + x
-                val c = px[i]
-                val v = intArrayOf(ImageOps.r(c), ImageOps.g(c), ImageOps.b(c))
-                for (k in 0..2) {
-                    val g = bg[k]
-                    val b00 = g[iy * gx + ix]; val b10 = g[iy * gx + ix + 1]
-                    val b01 = g[(iy + 1) * gx + ix]; val b11 = g[(iy + 1) * gx + ix + 1]
-                    val b = b00 * (1 - tx) * (1 - ty) + b10 * tx * (1 - ty) + b01 * (1 - tx) * ty + b11 * tx * ty
-                    v[k] = (v[k] - b + pedestal[k]).roundToInt()
+                val fx = x.toFloat() / step; val ix = fx.toInt().coerceAtMost(bw - 2); val tx = fx - ix
+                val k = (y * w + x) * 3
+                for (c in 0..2) {
+                    val L = low[c]
+                    val bg = (L[iy * bw + ix] * (1 - tx) + L[iy * bw + ix + 1] * tx) * (1 - ty) +
+                        (L[(iy + 1) * bw + ix] * (1 - tx) + L[(iy + 1) * bw + ix + 1] * tx) * ty
+                    m[k + c] = (m[k + c] - bg + ped[c]).roundToInt()
                 }
-                px[i] = ImageOps.rgb(v[0], v[1], v[2])
             }
         }
     }
 
-    /** Níveis automáticos + curva suave: céu escuro, estrelas e Via Láctea aparecendo. */
-    fun stretch(px: IntArray, w: Int, h: Int, sky: SkyRegion) {
-        val hist = Array(3) { IntArray(256) }
+    private fun bicubic(g: FloatArray, gx: Int, gy: Int, fx: Float, fy: Float): Float {
+        val x = fx.coerceIn(0f, gx - 1f); val y = fy.coerceIn(0f, gy - 1f)
+        val ix = floor(x).toInt(); val iy = floor(y).toInt()
+        val tx = x - ix; val ty = y - iy
+        fun at(xx: Int, yy: Int) = g[yy.coerceIn(0, gy - 1) * gx + xx.coerceIn(0, gx - 1)]
+        fun cr(p0: Float, p1: Float, p2: Float, p3: Float, t: Float) =
+            p1 + 0.5f * t * (p2 - p0 + t * (2f * p0 - 5f * p1 + 4f * p2 - p3 + t * (3f * (p1 - p2) + p3 - p0)))
+        val rows = FloatArray(4) { j -> cr(at(ix - 1, iy - 1 + j), at(ix, iy - 1 + j), at(ix + 1, iy - 1 + j), at(ix + 2, iy - 1 + j), tx) }
+        return cr(rows[0], rows[1], rows[2], rows[3], ty)
+    }
+
+    /** Níveis do céu: ponto preto por canal (tira a cor da cidade), ganho comum e limitado, curva suave. */
+    private fun stretchLuts(m: IntArray, w: Int, h: Int, sky: SkyRegion): Array<IntArray>? {
+        val bins = MAXV + 1
+        val hist = Array(4) { IntArray(bins) }
         var total = 0
         var i = 0
-        while (i < px.size) {
+        while (i < w * h) {
             val x = i % w; val y = i / w
             if (sky.isSky(x, y)) {
-                val c = px[i]
-                hist[0][ImageOps.r(c)]++; hist[1][ImageOps.g(c)]++; hist[2][ImageOps.b(c)]++
+                val k = i * 3
+                val r = m[k].coerceIn(0, MAXV); val g = m[k + 1].coerceIn(0, MAXV); val b = m[k + 2].coerceIn(0, MAXV)
+                hist[0][r]++; hist[1][g]++; hist[2][b]++; hist[3][max(r, max(g, b))]++
                 total++
             }
             i += 5
         }
-        if (total < 100) return
-        val luts = Array(3) { ch ->
-            val black = percentile(hist[ch], total, 0.02f)
-            val white = max(black + 30f, percentile(hist[ch], total, 0.9995f))
-            IntArray(256) { v ->
-                val t = ((v - black) / (white - black)).coerceIn(0f, 1f)
-                // curva que levanta os tons médios sem estourar o céu
-                val curved = t.toDouble().pow(0.75)
-                (curved * 255).roundToInt().coerceIn(0, 255)
+        if (total < 100) return null
+        val black = FloatArray(3) { percentileN(hist[it], total, 0.01f) }
+        val top = percentileN(hist[3], total, 0.999f)
+        val range = max(48f * ONE, top - black.minOrNull()!!)   // ganho no máximo ~5,3x
+        return Array(3) { c ->
+            IntArray(bins) { v ->
+                val t = ((v - black[c]) / range).coerceIn(0f, 1f)
+                (t.toDouble().pow(0.8) * MAXV).roundToInt()
             }
         }
-        for (k in px.indices) {
-            val x = k % w; val y = k / w
-            if (!sky.isSky(x, y)) continue
-            val c = px[k]
-            px[k] = ImageOps.rgb(luts[0][ImageOps.r(c)], luts[1][ImageOps.g(c)], luts[2][ImageOps.b(c)])
-        }
+    }
+
+    private fun percentileN(hist: IntArray, total: Int, p: Float): Float {
+        val target = (total * p).toInt()
+        var acc = 0
+        for (v in hist.indices) { acc += hist[v]; if (acc >= target) return v.toFloat() }
+        return (hist.size - 1).toFloat()
     }
 
     fun percentile(hist: IntArray, total: Int, p: Float): Float {
