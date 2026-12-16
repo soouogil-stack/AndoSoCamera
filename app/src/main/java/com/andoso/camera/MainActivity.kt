@@ -125,6 +125,11 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("ando", Context.MODE_PRIVATE)
         loadPrefs()
+        if (prefs.getInt("recipe_ver", 0) < 2) {
+            val e = prefs.edit()
+            for (k in prefs.all.keys) if (k.startsWith("rc_")) e.remove(k)
+            e.putInt("recipe_ver", 2).apply()
+        }
         prepareModeSettings()
         engine = CameraEngine(this, settings, this)
         jobs = Jobs(this, engine)
@@ -813,6 +818,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private fun totalZoom(z: Float): Float {
         val l = currentLens ?: return z
         if (frontActive) return z
+        val named = l.label.substringBefore("x").replace(',', '.').toFloatOrNull()
+        if (named != null && !l.label.contains("dig")) return z * named / l.zoomRatio
         val mainEq = lenses.firstOrNull { it.label == "1x" }?.equivFocal ?: return z
         return z * l.equivFocal / mainEq / l.zoomRatio
     }
@@ -1149,8 +1156,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             val hi = min(zr.upper, 20f)
             val steps = ((hi - lo) / 0.5f).roundToInt() + 1
             // mostra o aumento total em relação à lente 1x (a tele já começa em ~3x)
-            val mainEq = lenses.firstOrNull { it.label == "1x" }?.equivFocal ?: (currentLens?.equivFocal ?: 1f)
-            val factor = (currentLens?.equivFocal ?: mainEq) / mainEq / (currentLens?.zoomRatio ?: 1f)
+            val factor = totalZoom(1f)
             if (steps > 1) add("zoom", Ui.slider(this, "Zoom", steps, ((settings.moonZoom - lo) / 0.5f).roundToInt().coerceIn(0, steps - 1),
                 { p -> String.format(Locale.US, "%.1fx", (lo + p * 0.5f) * factor) }) { p -> settings.moonZoom = lo + p * 0.5f; engine.refresh() })
         }
