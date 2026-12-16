@@ -86,6 +86,9 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private lateinit var sheetReset: TextView
     /** O modo está com ajustes da pessoa (não a receita recomendada). */
     private var modeCustom = false
+    /** Para qual modo/tipo/lugar/câmera a receita já foi ajustada. */
+    private var recipeKey: String? = null
+    private fun recipeKeyNow(c: Caps?) = c?.let { "${mode.name}/${settings.astroSub.name}/${settings.skyPlace.name}/${it.id}" }
     private lateinit var panelCard: LinearLayout
     private lateinit var modeScroll: HorizontalScrollView
     private lateinit var topIcons: LinearLayout
@@ -232,7 +235,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                     engine.zoomRatio = (engine.zoomRatio * d.scaleFactor).coerceIn(zr.lower, zr.upper)
                 }
                 engine.refresh()
-                liveText.text = "Zoom ${"%.1f".format(Locale.US, engine.currentZoom())}x"
+                liveText.text = "Zoom ${"%.1f".format(Locale.US, totalZoom(engine.currentZoom()))}x"
                 return true
             }
         })
@@ -372,7 +375,11 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         }
         recipeScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
-            addView(recipeRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+            isFillViewport = true
+            // a moldura ocupa pelo menos a largura visível e centraliza a linha; se a linha for maior, ela rola inteira
+            addView(FrameLayout(this@MainActivity).apply {
+                addView(recipeRow, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+            }, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
         }
         ajustesBtn = Ui.text(this, "", 13f, Color.WHITE, true).apply {
             gravity = Gravity.CENTER
@@ -566,6 +573,9 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         helpTexts.clear()
         lastKey = null
         val c = engine.caps
+        if (c != null && !modeCustom && recipeKey != recipeKeyNow(c)) {
+            Recipes.apply(settings, mode, c); recipeKey = recipeKeyNow(c)
+        }
         overlay.histogram = null; overlay.mask = null
         overlay.showHorizon = mode == Mode.ASTRO && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.METEOROS)
         overlay.horizon = settings.astroHorizon
@@ -668,9 +678,9 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             }
             Mode.PRO -> {
                 out += "ISO ${settings.proIso ?: "auto"}" to "iso"
-                out += (settings.proExposureNs?.let { Fmt.shutter(it) } ?: "Auto") to "sh"
+                out += (settings.proExposureNs?.let { Fmt.shutter(it) } ?: "Obturador auto") to "sh"
                 out += (settings.proFocusDiopters?.let { Fmt.meters(it) } ?: "AF") to "focus"
-                out += settings.proWb.title to "wb"
+                out += (if (settings.proWb == WbPreset.AUTO) "Cor auto" else settings.proWb.title) to "wb"
                 if (settings.proRaw) out += "RAW" to "tools"
                 timer()
             }
@@ -708,7 +718,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                 timer()
             }
             Mode.LUA -> {
-                out += String.format(Locale.US, "%.1fx", settings.moonZoom) to "zoom"
+                out += String.format(Locale.US, "%.1fx", totalZoom(settings.moonZoom)) to "zoom"
                 out += Fmt.shutter(settings.moonExposureNs) to "sh"
                 out += "ISO ${settings.moonIso}" to "iso"
                 out += "${settings.moonFrames} fotos" to "frames"
@@ -742,7 +752,9 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     /** Põe no modo atual os ajustes guardados da pessoa, ou a receita recomendada. */
     private fun prepareModeSettings() {
         modeCustom = Recipes.load(prefs, settings, mode)
-        if (!modeCustom) Recipes.apply(settings, mode, if (::engine.isInitialized) engine.caps else null)
+        val c = if (::engine.isInitialized) engine.caps else null
+        if (!modeCustom) Recipes.apply(settings, mode, c)
+        recipeKey = recipeKeyNow(c)
         settings.evIndex = 0   // brilho é do momento (deslizar na tela), começa sempre no meio
     }
 
@@ -780,6 +792,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     private fun restoreRecipe() {
         Recipes.apply(settings, mode, engine.caps)
+        recipeKey = recipeKeyNow(engine.caps)
         modeCustom = false
         Recipes.save(prefs, settings, mode, false)
         if (!frontActive) defaultLensFor(mode)?.let { selectLens(it, kindFor(mode), forceReconfig = true) }
@@ -794,6 +807,14 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private fun toastEv(c: Caps) {
         evToast?.cancel()
         evToast = Toast.makeText(this, "Brilho ${String.format(Locale.US, "%+.1f", settings.evIndex * c.aeCompStep)}", Toast.LENGTH_SHORT).also { it.show() }
+    }
+
+    /** Zoom em relação à lente 1x (a tele 3x já começa em 3x, mesmo sendo outra câmera). */
+    private fun totalZoom(z: Float): Float {
+        val l = currentLens ?: return z
+        if (frontActive) return z
+        val mainEq = lenses.firstOrNull { it.label == "1x" }?.equivFocal ?: return z
+        return z * l.equivFocal / mainEq / l.zoomRatio
     }
 
     private fun astroTotalSec(): Long {
@@ -819,13 +840,20 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         val night = d?.takeIf { now - it.fetched < 12 * 3600_000L }?.hours
             ?.filter { it.time >= now - 3600_000 && it.time <= now + 20 * 3600_000 && it.sunAlt < -12 }
         val best = night?.maxByOrNull { it.astro }
-        if (best == null) { skyBadge.visibility = View.GONE; return }
+        if (best == null) {
+            skyBadge.visibility = View.GONE
+            statusText.visibility = if (uiHidden && !(engine.recording || engine.busy)) View.GONE else View.VISIBLE
+            return
+        }
         val hf = java.text.SimpleDateFormat("HH'h'", Locale.US)
         val txt = android.text.SpannableString("  ${best.astro}  ${SkyForecast.label(best.astro)} · melhor às ${hf.format(java.util.Date(best.time))}")
         txt.setSpan(android.text.style.BackgroundColorSpan(SkyForecast.color(best.astro)), 0, best.astro.toString().length + 4, 0)
         txt.setSpan(android.text.style.ForegroundColorSpan(Color.rgb(10, 14, 30)), 0, best.astro.toString().length + 4, 0)
-        skyBadge.text = txt
-        skyBadge.visibility = if (uiHidden || engine.recording || engine.busy) View.GONE else View.VISIBLE
+        val bat = statusText.text?.toString()?.substringBefore(" · ")?.takeIf { it.isNotBlank() }
+        skyBadge.text = if (bat != null) android.text.SpannableStringBuilder(txt).append("  ·  $bat") else txt
+        val show = !(uiHidden || engine.recording || engine.busy)
+        skyBadge.visibility = if (show) View.VISIBLE else View.GONE
+        statusText.visibility = if (show || uiHidden) View.GONE else View.VISIBLE
     }
 
     /** Some com tudo na tela limpa (toque duplo) e durante gravação ou captura longa. */
@@ -1227,7 +1255,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         runOnUiThread {
             if (engine.recording) return@runOnUiThread
             liveText.text = "ISO $iso · ${Fmt.shutter(exposureNs)} · foco ${Fmt.meters(focusDiopters)} · " +
-                "${"%.1f".format(Locale.US, engine.currentZoom())}x"
+                "${"%.1f".format(Locale.US, totalZoom(engine.currentZoom()))}x"
         }
     }
 
@@ -1306,6 +1334,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             } else null
             val diary = if (TrackService.running) Diario.liveStats?.let { "● ${Geo.km(it.distance)} km · " } ?: "● GPS · " else ""
             statusText.text = diary + Status.line(s, bitrate)
+            if (skyBadge.visibility == View.VISIBLE) updateSkyBadge()
             if (Diario.pendingStampPhoto && !engine.recording) liveText.text = "📍 Fotografe o carimbo da credencial"
             main.postDelayed(this, 3000)
         }

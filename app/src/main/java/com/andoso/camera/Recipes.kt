@@ -53,16 +53,16 @@ object Recipes {
                 s.tlScene = TlScene.NUVENS
                 s.tlIntervalSec = s.tlScene.interval; s.tlLockAe = s.tlScene.lockAe; s.tlUhd = true
             }
-            Mode.ASTRO -> applyAstro(s)
+            Mode.ASTRO -> applyAstro(s, caps)
             Mode.LUA -> {
                 // Lua é muito clara: ISO baixo e obturador rápido, várias fotos e fica com as mais nítidas
                 s.moonIso = 100; s.moonExposureNs = 2_000_000L; s.moonFrames = 30
-                s.moonKeepPct = 25; s.timerSec = 2
+                s.moonKeepPct = 25; s.timerSec = 3
             }
         }
     }
 
-    private fun applyAstro(s: Settings) {
+    private fun applyAstro(s: Settings, caps: Caps?) {
         val city = s.skyPlace == SkyPlace.CIDADE
         s.astroGapSec = 0f; s.astroFast = true
         s.astroLightPollution = city; s.astroStretch = true
@@ -77,6 +77,20 @@ object Recipes {
             AstroSub.RASTRO -> if (city) set(s, 6, 400, 300) else set(s, 20, 800, 240)
             AstroSub.TIMELAPSE -> if (city) set(s, 4, 800, 240) else set(s, 15, 1600, 240)
             AstroSub.METEOROS -> if (city) set(s, 4, 800, s.astroFrames) else set(s, 10, 1600, s.astroFrames)
+        }
+        // Este aparelho limita cada exposição (no Edge 60 Pro: 1/3 s). Aí a receita troca tempo por quantidade:
+        // fluxo contínuo, muitos quadros e ISO mais alto (o empilhamento tira o ruído).
+        val c = caps ?: return
+        if (s.astroExposureNs > c.maxExposureNs) {
+            val list = Fmt.shutterList(c.minExposureNs, c.maxExposureNs)
+            s.astroExposureNs = list.lastOrNull() ?: c.maxExposureNs
+            val fast = c.maxExposureNs < 2 * S && (s.astroSub == AstroSub.CEU || s.astroSub == AstroSub.RASTRO)
+            when (s.astroSub) {
+                AstroSub.CEU -> { s.astroIso = if (city) 1600 else 3200; s.astroFrames = if (fast) (if (city) 540 else 1350) else 150 }
+                AstroSub.RASTRO -> { s.astroIso = if (city) 800 else 1600; s.astroFrames = if (fast) (if (city) 2700 else 5400) else 900 }
+                AstroSub.TIMELAPSE -> { s.astroIso = if (city) 1600 else 3200 }
+                AstroSub.METEOROS -> { s.astroIso = if (city) 1600 else 3200 }
+            }
         }
     }
 
@@ -179,7 +193,8 @@ object Recipes {
         Mode.PAISAGEM -> "Recomendado: lente principal (a mais nítida), HDR de 3 fotos e foco no infinito."
         Mode.TIMELAPSE -> "Intervalo pela cena: pessoas e trânsito 1 s, nuvens 2 s, pôr do sol até a noite 5 s " +
             "(com exposição livre para acompanhar a luz), sombras e luz 10 s."
-        Mode.ASTRO -> if (s.skyPlace == SkyPlace.CIDADE)
+        Mode.ASTRO -> "Seu celular segura cada foto no máximo 1/3 s (limite da Motorola). Por isso o app grava em fluxo contínuo, " +
+            "junta centenas de quadros e usa ISO mais alto: o empilhamento tira o ruído.\n\n" + if (s.skyPlace == SkyPlace.CIDADE)
             "Cidade: fotos curtas com ISO baixo e muitas fotos. Assim o brilho laranja da cidade não estoura o céu " +
                 "e o app junta tudo para tirar o ruído. Linha do horizonte em 65%: arraste o ajuste se o chão ocupar mais. " +
                 "Timer de 3 s para o toque não tremer. Use apoio e limpe a lente: gordura faz riscos nas luzes."
