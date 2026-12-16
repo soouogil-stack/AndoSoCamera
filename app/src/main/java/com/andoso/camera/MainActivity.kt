@@ -204,6 +204,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         val lens = currentLens ?: defaultLensFor(mode) ?: lenses.firstOrNull()
         if (lens == null) { toast("Nenhuma câmera traseira encontrada"); return }
         currentLens = lens
+        updateLensRow()
         engine.mode = mode
         engine.zoomRatio = lens.zoomRatio
         if (mode == Mode.LUA) settings.moonZoom = max(settings.moonZoom, lens.zoomRatio)
