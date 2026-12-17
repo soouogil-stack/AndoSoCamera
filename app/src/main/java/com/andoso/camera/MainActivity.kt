@@ -143,12 +143,27 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                     engine.deviceOrientation = r
                     overlay.deviceOrientation = r
                     overlay.invalidate()
+                    rotateUi(r)
                 }
             }
         }
         if (!hasCameraPermission()) {
             requestPermissions(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), 1)
         }
+    }
+
+    /** Ângulo atual dos ícones e da janela de captura (acompanha o celular deitado, como na câmera do sistema). */
+    private var uiRot = 0f
+
+    private fun rotateUi(r: Int) {
+        if (!::jobBox.isInitialized) return
+        val target = (-r).toFloat()
+        val d = ((target - uiRot) % 360f + 540f) % 360f - 180f   // gira pelo caminho mais curto
+        uiRot += d
+        val views = mutableListOf<View>(jobBox, thumb, flipBtn)
+        for (i in 0 until topIcons.childCount) views += topIcons.getChildAt(i)
+        for (i in 0 until lensRow.childCount) views += lensRow.getChildAt(i)
+        for (v in views) v.animate().rotation(uiRot).setDuration(250).start()
     }
 
     override fun onResume() {
@@ -496,6 +511,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                 if (!engine.recording && !engine.busy) selectLens(l)
             }.apply {
                 tag = l
+                rotation = uiRot
                 background = Ui.rounded(0x990A0E1E.toInt(), Ui.dp(this@MainActivity, 22).toFloat())
                 minWidth = Ui.dp(this@MainActivity, 44); minHeight = Ui.dp(this@MainActivity, 44)
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this@MainActivity, 44)).apply {
