@@ -91,6 +91,10 @@ class RawStacker(
     private var det: IntArray? = null
     private var sky: SkyRegion? = null
     private var ref: List<Star>? = null
+    private var refTime = 0L
+    /** Correção de vinheta do sensor (o RAW vem sem ela): ganhos por canal numa grade pequena. */
+    private var shade: Array<FloatArray>? = null
+    private var shadeW = 0; private var shadeH = 0
 
     init {
         val pat = ch.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
@@ -106,11 +110,26 @@ class RawStacker(
         result?.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let { g ->
             gains[0] = g.red; gains[1] = (g.greenEven + g.greenOdd) / 2f; gains[2] = g.blue
         }
+        result?.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { m ->
+            shadeW = m.columnCount; shadeH = m.rowCount
+            // canais do mapa: 0 R, 1 G par, 2 G ímpar, 3 B
+            shade = Array(3) { c ->
+                FloatArray(shadeW * shadeH) { k ->
+                    val col = k % shadeW; val row = k / shadeW
+                    when (c) {
+                        0 -> m.getGainFactor(0, col, row)
+                        1 -> (m.getGainFactor(1, col, row) + m.getGainFactor(2, col, row)) / 2f
+                        else -> m.getGainFactor(3, col, row)
+                    }
+                }
+            }
+        }
         result?.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { t ->
             for (r in 0..2) for (c in 0..2) ccm[r * 3 + c] = t.getElement(c, r).toFloat()
         }
         AppLog.i("raw", "CFA ${chanAt.joinToString()} · preto ${black.joinToString { "%.0f".format(it) }} · " +
-            "faixa ${"%.0f".format(range)} · ganhos ${gains.joinToString { "%.2f".format(it) }}")
+            "faixa ${"%.0f".format(range)} · ganhos ${gains.joinToString { "%.2f".format(it) }} · " +
+            (if (shade != null) "vinheta ${shadeW}x$shadeH" else "sem mapa de vinheta"))
     }
 
     /** Uma sub-pilha pronta: normaliza, tira pixels quentes, acha estrelas, alinha e soma. */
@@ -132,29 +151,47 @@ class RawStacker(
             var i = c
             while (i < l.size) { l[i] = (s[i] - bl) / div * g; i += 3 }
         }
+        applyShading(l)
         fixHot(l)
         val stars = detectStars(l)
         val r = ref
         if (r == null) {
             ref = stars
+            refTime = System.currentTimeMillis()
             accumulate(l, null)
             added++
             lastInfo = "base · ${stars.size} estrelas"
         } else {
-            val t = if (stars.size >= 4 && r.size >= 4) StarAlign.estimate(r, stars) else null
-            if (t == null && r.size >= 4) {
-                rejected++
-                lastInfo = "rejeitada (estrelas não bateram: ${stars.size})"
-                AppLog.i("raw", lastInfo)
-                return false
-            }
+            val minutes = (System.currentTimeMillis() - refTime) / 60000.0
+            val est = if (stars.size >= 4 && r.size >= 4) StarAlign.estimate(r, stars) else null
+            val t = est?.takeIf { StarAlign.plausible(it, w, h, minutes) }
             accumulate(l, t)
             added++
             lastInfo = if (t != null) "alinhada · ${t.inliers} estrelas · giro ${"%.2f".format(Math.toDegrees(t.theta))}°"
+                else if (est != null) "alinhamento estranho (nuvem?), somada sem alinhar"
                 else "poucas estrelas, somada sem alinhar"
         }
         AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
         return true
+    }
+
+    private fun applyShading(l: FloatArray) {
+        val sh = shade ?: return
+        if (shadeW < 2 || shadeH < 2) return
+        val fx = (shadeW - 1).toFloat() / max(1, w - 1); val fy = (shadeH - 1).toFloat() / max(1, h - 1)
+        for (y in 0 until h) {
+            val gy = y * fy; val iy = gy.toInt().coerceAtMost(shadeH - 2); val ty = gy - iy
+            for (x in 0 until w) {
+                val gx = x * fx; val ix = gx.toInt().coerceAtMost(shadeW - 2); val tx = gx - ix
+                val k0 = iy * shadeW + ix; val k1 = k0 + shadeW
+                val i = (y * w + x) * 3
+                for (c in 0..2) {
+                    val g = sh[c]
+                    val v = (g[k0] * (1 - tx) + g[k0 + 1] * tx) * (1 - ty) + (g[k1] * (1 - tx) + g[k1 + 1] * tx) * ty
+                    l[i + c] *= v
+                }
+            }
+        }
     }
 
     /**

@@ -811,6 +811,8 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
             previewSurface?.let { b.addTarget(it) }
             b.addTarget(yr.surface)
             applyControls(b, still = true)
+            // no RAW a vinheta não vem corrigida: pede o mapa de correção junto com cada quadro
+            if (streamRaw) b.set(CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE, CaptureRequest.STATISTICS_LENS_SHADING_MAP_MODE_ON)
             s.setRepeatingRequest(b.build(), liveCallback, camHandler)
             AppLog.i("fluxo", "ligado${if (streamRaw) " em RAW" else ""}: ${yr.width}x${yr.height} · ${Fmt.shutter(settings.astroExposureNs)} · ISO ${settings.astroIso}")
         } catch (e: Exception) {

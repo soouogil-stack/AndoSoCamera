@@ -97,6 +97,25 @@ class SkyRegion(w: Int, h: Int, exifOrientation: Int, horizon: Float) {
     }
 
     fun isSky(x: Int, y: Int): Boolean = if (byRow) sky[y] else sky[x]
+
+    /** 1 no céu, 0 no chão, e uma transição suave de ~4% na linha do horizonte (sem emenda na foto). */
+    private val weights: FloatArray = run {
+        val n = sky.size
+        val band = max(2, (n * 0.04f).toInt())
+        // posição do horizonte em índice (primeira troca céu/chão)
+        var edge = -1
+        for (i in 1 until n) if (sky[i] != sky[i - 1]) { edge = i; break }
+        FloatArray(n) { i ->
+            if (edge < 0) (if (sky[i]) 1f else 0f) else {
+                val inSkySide = sky[(edge - 1).coerceAtLeast(0)]
+                val d = (i - edge).toFloat() / band          // >0 do lado de baixo do índice
+                val t = (0.5f - d).coerceIn(0f, 1f)          // 1 antes da troca, 0 depois
+                val sm = t * t * (3 - 2 * t)
+                if (inSkySide) sm else 1f - sm
+            }
+        }
+    }
+    fun weight(x: Int, y: Int): Float = if (byRow) weights[y] else weights[x]
     val allSky: Boolean = sky.all { it }
 }
 
@@ -184,6 +203,23 @@ data class Rigid(val theta: Double, val tx: Double, val ty: Double, val inliers:
 
 object StarAlign {
     private const val TOL = 3.0
+
+    /**
+     * O céu gira 0,25°/min: numa sub-pilha as estrelas andam pouco. Com nuvem, as "estrelas" achadas são
+     * luzes e ruído e o alinhamento inventa giros e saltos grandes, que borram tudo. Aqui só aceita o que
+     * cabe no movimento real do céu (com folga) e com estrelas suficientes.
+     */
+    fun plausible(t: Rigid, w: Int, h: Int, minutes: Double): Boolean {
+        if (t.inliers < 5) return false
+        val maxRot = Math.toRadians(0.5 + 0.3 * minutes)
+        if (kotlin.math.abs(t.theta) > maxRot) return false
+        // quanto o centro da foto anda com essa transformação
+        val cx = w / 2.0; val cy = h / 2.0
+        val dx = cx - t.tx; val dy = cy - t.ty
+        val sx = t.c * dx + t.s * dy; val sy = -t.s * dx + t.c * dy
+        val move = kotlin.math.hypot(sx - cx, sy - cy)
+        return move <= 12.0 + 0.006 * max(w, h) * (minutes + 0.5)
+    }
 
     fun estimate(ref: List<Star>, cur: List<Star>): Rigid? {
         if (ref.size < 4 || cur.size < 4) return null

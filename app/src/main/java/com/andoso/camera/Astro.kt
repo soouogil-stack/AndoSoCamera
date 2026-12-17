@@ -48,6 +48,8 @@ class AstroStacker(
     }
 
     /** Pixels já prontos (sub-pilha do fluxo contínuo). O vetor pode ser alterado aqui dentro. */
+    private var refTime = 0L
+
     fun addPixels(p: IntArray, pw: Int, ph: Int): Boolean {
         if (added >= MAX_FRAMES) return false
         val t0 = System.currentTimeMillis()
@@ -62,17 +64,16 @@ class AstroStacker(
         if (r == null) {
             // Primeiro quadro vira a referência. Sem estrelas, os outros são somados sem alinhar.
             ref = stars
+            refTime = System.currentTimeMillis()
             accumulate(p, null)
             added++
             lastInfo = "quadro base · ${stars.size} estrelas · $hot pixels quentes"
         } else {
-            val t = if (stars.size >= 4 && r.size >= 4) StarAlign.estimate(r, stars) else null
-            if (t == null && r.size >= 4) {
-                rejected++
-                lastInfo = "rejeitado (estrelas não bateram: ${stars.size})"
-                AppLog.i("astro", lastInfo)
-                return false
-            }
+            val minutes = (System.currentTimeMillis() - refTime) / 60000.0
+            val raw = if (stars.size >= 4 && r.size >= 4) StarAlign.estimate(r, stars) else null
+            // com nuvem ou poucas estrelas: soma sem alinhar (celular apoiado), em vez de borrar ou descartar
+            val t = raw?.takeIf { StarAlign.plausible(it, w, h, minutes) }
+            if (raw != null && t == null) AppLog.i("astro", "alinhamento estranho ignorado (giro ${"%.2f".format(Math.toDegrees(raw.theta))}°, ${raw.inliers} estrelas)")
             accumulate(p, t)
             added++
             lastInfo = if (t != null)
@@ -251,9 +252,9 @@ object Finishing {
         for (y in 0 until h) for (x in 0 until w) {
             val i = y * w + x
             val k = i * 3
-            val isSky = sky.isSky(x, y)
             var r = m[k].coerceIn(0, MAXV); var g = m[k + 1].coerceIn(0, MAXV); var b = m[k + 2].coerceIn(0, MAXV)
-            if (lut != null && isSky) { r = lut[0][r]; g = lut[1][g]; b = lut[2][b] }
+            // os níveis valem para a foto toda (medidos no céu): assim não aparece emenda no horizonte
+            if (lut != null) { r = lut[0][r]; g = lut[1][g]; b = lut[2][b] }
             // pontilhado triangular de ±1 nível
             seed = seed xor (seed shl 13); seed = seed xor (seed ushr 17); seed = seed xor (seed shl 5)
             val d = ((seed and 15) + ((seed ushr 4) and 15)) - 15
@@ -330,14 +331,15 @@ object Finishing {
         for (y in 0 until h) {
             val fy = y.toFloat() / step; val iy = fy.toInt().coerceAtMost(bh - 2); val ty = fy - iy
             for (x in 0 until w) {
-                if (!sky.isSky(x, y)) continue
+                val wt = sky.weight(x, y)
+                if (wt <= 0f) continue
                 val fx = x.toFloat() / step; val ix = fx.toInt().coerceAtMost(bw - 2); val tx = fx - ix
                 val k = (y * w + x) * 3
                 for (c in 0..2) {
                     val L = low[c]
                     val bg = (L[iy * bw + ix] * (1 - tx) + L[iy * bw + ix + 1] * tx) * (1 - ty) +
                         (L[(iy + 1) * bw + ix] * (1 - tx) + L[(iy + 1) * bw + ix + 1] * tx) * ty
-                    m[k + c] = (m[k + c] - bg + ped[c]).roundToInt()
+                    m[k + c] = (m[k + c] - (bg - ped[c]) * wt).roundToInt()
                 }
             }
         }
