@@ -1,0 +1,141 @@
+Downloading https://services.gradle.org/distributions/gradle-8.14.3-bin.zip
+.............10%.............20%.............30%.............40%.............50%.............60%.............70%.............80%.............90%..............100%
+
+Welcome to Gradle 8.14.3!
+
+Here are the highlights of this release:
+ - Java 24 support
+ - GraalVM Native Image toolchain selection
+ - Enhancements to test reporting
+ - Build Authoring improvements
+
+For more details see https://docs.gradle.org/8.14.3/release-notes.html
+
+To honour the JVM settings for this build a single-use Daemon process will be forked. For more on this, please refer to https://docs.gradle.org/8.14.3/userguide/gradle_daemon.html#sec:disabling_the_daemon in the Gradle documentation.
+Daemon will be stopped at the end of the build 
+> Task :app:buildKotlinToolingMetadata
+> Task :app:checkKotlinGradlePluginConfigurationErrors SKIPPED
+> Task :app:preBuild UP-TO-DATE
+> Task :app:preMotorolaReleaseBuild UP-TO-DATE
+> Task :app:checkMotorolaReleaseAarMetadata
+> Task :app:generateMotorolaReleaseResValues
+> Task :app:mapMotorolaReleaseSourceSetPaths
+> Task :app:generateMotorolaReleaseResources
+> Task :app:packageMotorolaReleaseResources
+> Task :app:mergeMotorolaReleaseResources
+> Task :app:createMotorolaReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksMotorolaRelease
+> Task :app:parseMotorolaReleaseLocalResources
+> Task :app:processMotorolaReleaseMainManifest
+> Task :app:processMotorolaReleaseManifest
+> Task :app:javaPreCompileMotorolaRelease
+> Task :app:processMotorolaReleaseManifestForPackage
+> Task :app:extractProguardFiles
+> Task :app:mergeMotorolaReleaseJniLibFolders
+> Task :app:mergeMotorolaReleaseNativeLibs NO-SOURCE
+> Task :app:stripMotorolaReleaseDebugSymbols NO-SOURCE
+> Task :app:extractMotorolaReleaseNativeSymbolTables NO-SOURCE
+> Task :app:mergeMotorolaReleaseNativeDebugMetadata NO-SOURCE
+> Task :app:desugarMotorolaReleaseFileDependencies
+> Task :app:mergeMotorolaReleaseStartupProfile
+> Task :app:checkMotorolaReleaseDuplicateClasses
+> Task :app:mergeMotorolaReleaseArtProfile
+> Task :app:processMotorolaReleaseResources
+> Task :app:mergeExtDexMotorolaRelease
+> Task :app:mergeMotorolaReleaseShaders
+> Task :app:compileMotorolaReleaseShaders NO-SOURCE
+> Task :app:generateMotorolaReleaseAssets UP-TO-DATE
+> Task :app:mergeMotorolaReleaseAssets
+> Task :app:compressMotorolaReleaseAssets
+> Task :app:extractMotorolaReleaseVersionControlInfo
+> Task :app:collectMotorolaReleaseDependencies
+> Task :app:optimizeMotorolaReleaseResources
+> Task :app:sdkMotorolaReleaseDependencyData
+> Task :app:validateSigningMotorolaRelease
+> Task :app:writeMotorolaReleaseAppMetadata
+> Task :app:writeMotorolaReleaseSigningConfigVersions
+> Task :app:prePadraoReleaseBuild UP-TO-DATE
+> Task :app:checkPadraoReleaseAarMetadata
+> Task :app:generatePadraoReleaseResValues
+> Task :app:mapPadraoReleaseSourceSetPaths
+> Task :app:generatePadraoReleaseResources
+> Task :app:packagePadraoReleaseResources
+> Task :app:mergePadraoReleaseResources
+> Task :app:createPadraoReleaseCompatibleScreenManifests
+> Task :app:extractDeepLinksPadraoRelease
+> Task :app:parsePadraoReleaseLocalResources
+> Task :app:processPadraoReleaseMainManifest
+> Task :app:processPadraoReleaseManifest
+> Task :app:javaPreCompilePadraoRelease
+> Task :app:processPadraoReleaseManifestForPackage
+> Task :app:mergePadraoReleaseJniLibFolders
+> Task :app:mergePadraoReleaseNativeLibs NO-SOURCE
+> Task :app:stripPadraoReleaseDebugSymbols NO-SOURCE
+> Task :app:extractPadraoReleaseNativeSymbolTables NO-SOURCE
+> Task :app:mergePadraoReleaseNativeDebugMetadata NO-SOURCE
+> Task :app:checkPadraoReleaseDuplicateClasses
+> Task :app:desugarPadraoReleaseFileDependencies
+> Task :app:mergePadraoReleaseStartupProfile
+> Task :app:mergePadraoReleaseArtProfile
+> Task :app:processPadraoReleaseResources
+> Task :app:mergePadraoReleaseShaders
+> Task :app:compilePadraoReleaseShaders NO-SOURCE
+> Task :app:generatePadraoReleaseAssets UP-TO-DATE
+> Task :app:mergePadraoReleaseAssets
+> Task :app:compressPadraoReleaseAssets
+> Task :app:extractPadraoReleaseVersionControlInfo
+> Task :app:mergeExtDexPadraoRelease
+> Task :app:collectPadraoReleaseDependencies
+> Task :app:sdkPadraoReleaseDependencyData
+> Task :app:optimizePadraoReleaseResources
+> Task :app:validateSigningPadraoRelease
+> Task :app:writePadraoReleaseAppMetadata
+> Task :app:writePadraoReleaseSigningConfigVersions
+> Task :app:compileMotorolaReleaseKotlin
+> Task :app:compilePadraoReleaseKotlin
+w: file:///home/runner/work/AndoSoCamera/AndoSoCamera/app/src/main/java/com/andoso/camera/RouteVideo.kt:85:13 Expected performance impact from inlining is insignificant. Inlining works best for functions with parameters of function types.
+
+> Task :app:compilePadraoReleaseJavaWithJavac NO-SOURCE
+
+> Task :app:compileMotorolaReleaseKotlin
+w: file:///home/runner/work/AndoSoCamera/AndoSoCamera/app/src/main/java/com/andoso/camera/RouteVideo.kt:85:13 Expected performance impact from inlining is insignificant. Inlining works best for functions with parameters of function types.
+
+> Task :app:generatePadraoReleaseLintVitalReportModel
+> Task :app:compileMotorolaReleaseJavaWithJavac NO-SOURCE
+> Task :app:generateMotorolaReleaseLintVitalReportModel
+> Task :app:dexBuilderMotorolaRelease
+> Task :app:mergeMotorolaReleaseGlobalSynthetics
+> Task :app:processMotorolaReleaseJavaRes
+> Task :app:mergeMotorolaReleaseJavaResource
+> Task :app:mergeDexMotorolaRelease
+> Task :app:dexBuilderPadraoRelease
+> Task :app:compileMotorolaReleaseArtProfile
+> Task :app:packageMotorolaRelease
+> Task :app:createMotorolaReleaseApkListingFileRedirect
+> Task :app:mergePadraoReleaseGlobalSynthetics
+> Task :app:mergeDexPadraoRelease
+> Task :app:processPadraoReleaseJavaRes
+> Task :app:compilePadraoReleaseArtProfile
+> Task :app:mergePadraoReleaseJavaResource
+> Task :app:packagePadraoRelease
+> Task :app:createPadraoReleaseApkListingFileRedirect
+> Task :app:lintVitalAnalyzeMotorolaRelease
+> Task :app:lintVitalAnalyzePadraoRelease
+> Task :app:lintVitalReportMotorolaRelease
+> Task :app:lintVitalReportPadraoRelease
+> Task :app:lintVitalMotorolaRelease
+> Task :app:assembleMotorolaRelease
+> Task :app:lintVitalPadraoRelease
+> Task :app:assemblePadraoRelease
+> Task :app:assembleRelease
+
+[Incubating] Problems report is available at: file:///home/runner/work/AndoSoCamera/AndoSoCamera/build/reports/problems/problems-report.html
+
+Deprecated Gradle features were used in this build, making it incompatible with Gradle 9.0.
+
+You can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.
+
+For more on this, please refer to https://docs.gradle.org/8.14.3/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.
+
+BUILD SUCCESSFUL in 2m 51s
+88 actionable tasks: 88 executed
