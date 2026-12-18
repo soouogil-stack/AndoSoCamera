@@ -30,10 +30,14 @@ class AstroStacker(
     private var sky: SkyRegion? = null
     private var ref: List<Star>? = null
 
-    private fun init(pw: Int, ph: Int) {
+    private var lastGood: Rigid? = null
+    private var lastGoodMin = 0.0
+
+    private fun init(pw: Int, ph: Int, p: IntArray) {
         w = pw; h = ph
         acc = IntArray(w * h * 3); cnt = ShortArray(w * h)
-        sky = SkyRegion(w, h, exifOrientation, horizon)
+        val hz = if (horizon < 0f) HorizonAuto.detect(w, h, exifOrientation) { x, y -> ImageOps.luma(p[y * w + x]) / 255f } else horizon
+        sky = SkyRegion(w, h, exifOrientation, hz)
     }
 
     /** Foto JPEG (modo normal, uma foto por vez). */
@@ -53,7 +57,7 @@ class AstroStacker(
     fun addPixels(p: IntArray, pw: Int, ph: Int): Boolean {
         if (added >= MAX_FRAMES) return false
         val t0 = System.currentTimeMillis()
-        if (acc == null) init(pw, ph)
+        if (acc == null) init(pw, ph, p)
         if (pw != w || ph != h) { rejected++; return false }
         if (dark != null && dark.w == w && dark.h == h) dark.subtract(p)
         val hot = ImageOps.fixHotPixels(p, w, h)
@@ -72,7 +76,13 @@ class AstroStacker(
             val minutes = (System.currentTimeMillis() - refTime) / 60000.0
             val raw = if (stars.size >= 4 && r.size >= 4) StarAlign.estimate(r, stars) else null
             // com nuvem ou poucas estrelas: soma sem alinhar (celular apoiado), em vez de borrar ou descartar
-            val t = raw?.takeIf { StarAlign.plausible(it, w, h, minutes) }
+            var t = raw?.takeIf { StarAlign.plausible(it, w, h, minutes) }
+            if (t != null) { lastGood = t; lastGoodMin = minutes }
+            else lastGood?.let { g ->
+                // nuvem passando: segue o movimento do céu medido antes (ele é constante)
+                val ratio = minutes / lastGoodMin
+                if (lastGoodMin > 0.1 && ratio <= 3.0) t = Rigid(g.theta * ratio, g.tx * ratio, g.ty * ratio, 0)
+            }
             if (raw != null && t == null) AppLog.i("astro", "alinhamento estranho ignorado (giro ${"%.2f".format(Math.toDegrees(raw.theta))}°, ${raw.inliers} estrelas)")
             accumulate(p, t)
             added++
@@ -253,8 +263,13 @@ object Finishing {
             val i = y * w + x
             val k = i * 3
             var r = m[k].coerceIn(0, MAXV); var g = m[k + 1].coerceIn(0, MAXV); var b = m[k + 2].coerceIn(0, MAXV)
-            // os níveis valem para a foto toda (medidos no céu): assim não aparece emenda no horizonte
-            if (lut != null) { r = lut[0][r]; g = lut[1][g]; b = lut[2][b] }
+            // realce só no céu, sumindo aos poucos no horizonte: sem emenda e sem estourar o chão iluminado
+            if (lut != null) {
+                val wt = sky.weight(x, y)
+                if (wt > 0f) {
+                    r = (r + (lut[0][r] - r) * wt).toInt(); g = (g + (lut[1][g] - g) * wt).toInt(); b = (b + (lut[2][b] - b) * wt).toInt()
+                }
+            }
             // pontilhado triangular de ±1 nível
             seed = seed xor (seed shl 13); seed = seed xor (seed ushr 17); seed = seed xor (seed shl 5)
             val d = ((seed and 15) + ((seed ushr 4) and 15)) - 15
@@ -262,7 +277,7 @@ object Finishing {
         }
     }
 
-    private fun removeGradient(m: IntArray, w: Int, h: Int, sky: SkyRegion) {
+    fun removeGradient(m: IntArray, w: Int, h: Int, sky: SkyRegion) {
         val gx = 12
         val gy = max(6, (gx * h + w / 2) / w)
         val cw = w.toFloat() / gx; val ch = h.toFloat() / gy

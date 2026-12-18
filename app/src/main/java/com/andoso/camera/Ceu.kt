@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.widget.LinearLayout
@@ -226,85 +227,182 @@ class CeuActivity : Activity() {
         cal.timeInMillis = System.currentTimeMillis()
         cal.set(java.util.Calendar.HOUR_OF_DAY, 0); cal.set(java.util.Calendar.MINUTE, 0); cal.set(java.util.Calendar.SECOND, 0); cal.set(java.util.Calendar.MILLISECOND, 0)
         val day0 = cal.timeInMillis
-        for (k in 0 until 3) {
-            val start = day0 + k * 86_400_000L
-            dayCard(d, start, k)
-            nightCard(d, start + 12 * 3600_000L, k)
-        }
-        content.addView(t("\nComo ler a nota do céu: considera nuvens baixas, médias e altas (as baixas atrapalham mais), " +
-            "a Lua acima do horizonte e quanto ela está iluminada, o crepúsculo, umidade, chuva e névoa. " +
+        // 1) a noite de hoje, resumida; 2) o dia de hoje; 3) os próximos dias em uma linha cada
+        nightCard(d, day0 + 12 * 3600_000L, 0, content)
+        dayCard(d, day0, 0, content)
+        for (k in 1 until 3) nextDayRow(d, day0 + k * 86_400_000L, k)
+        content.addView(t("\nNota do céu (0 a 100): nuvens (as baixas atrapalham mais), Lua no céu, crepúsculo, umidade, chuva e névoa. " +
             "Acima de 60 vale sair para fotografar estrelas; acima de 80 é noite de Via Láctea.", 12f, 0xFFAAAAAA.toInt()))
         content.addView(t(SkyForecast.CREDIT, 11f, 0xFF888888.toInt()))
     }
 
-    private fun dayCard(d: SkyForecast.Data, start: Long, k: Int) {
+    private val hh = SimpleDateFormat("HH'h'", Locale.US)
+
+    /** Nuvens em palavras (no lugar de "baixas/médias/altas %"). */
+    private fun cloudWords(h: SkyHour) = when {
+        h.low >= 60 || h.cloud >= 90 && h.high < 70 -> "fechado"
+        h.high >= 60 && h.low < 30 && h.mid < 30 -> "véu fino"
+        h.cloud < 20 -> "limpo"
+        else -> "parcial"
+    }
+
+    /** Linha "Ver detalhes ▾" que abre/fecha um bloco. */
+    private fun details(parent: LinearLayout, label: String = "Ver detalhes por hora"): LinearLayout {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        val tg = t("$label ▾", 13f, Color.rgb(120, 170, 255))
+        tg.setOnClickListener {
+            val open = box.visibility != View.VISIBLE
+            box.visibility = if (open) View.VISIBLE else View.GONE
+            tg.text = if (open) "Fechar detalhes ▴" else "$label ▾"
+        }
+        tg.setPadding(0, dp(8), 0, dp(2))
+        parent.addView(tg); parent.addView(box)
+        return box
+    }
+
+    /** Barra de horas colorida (uma célula por hora) com as horas embaixo. */
+    private fun hourBar(parent: LinearLayout, hours: List<SkyHour>, color: (SkyHour) -> Int, mark: SkyHour? = null) {
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val labels = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hours.forEachIndexed { i, h ->
+            bar.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(3).toFloat(); setColor(color(h))
+                    if (h === mark) setStroke(dp(2), Color.WHITE)
+                }
+                layoutParams = LinearLayout.LayoutParams(0, dp(22), 1f).apply { marginEnd = dp(2) }
+            })
+            labels.addView(Ui.text(this, if (i % 2 == 0 || hours.size <= 10) hh.format(Date(h.time)).removeSuffix("h") else "", 10f, 0xFF999999.toInt()).apply {
+                gravity = Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(2) }
+            })
+        }
+        parent.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(8) })
+        parent.addView(labels)
+    }
+
+    private fun rainColor(p: Int) = when {
+        p < 10 -> 0x22FFFFFF; p < 40 -> Color.rgb(150, 190, 240); p < 70 -> Color.rgb(80, 140, 230); else -> Color.rgb(30, 90, 210)
+    }
+
+    private fun dayCard(d: SkyForecast.Data, start: Long, k: Int, into: LinearLayout) {
         val end = start + 86_400_000L
         val hours = d.hours.filter { it.time in start until end }
         if (hours.isEmpty()) return
         val c = card()
-        c.addView(t((if (k == 0) "Hoje · " else if (k == 1) "Amanhã · " else "") + df.format(Date(start)).replaceFirstChar { it.uppercase() }, 17f, Color.WHITE, true))
+        c.addView(t((if (k == 0) "Hoje · " else if (k == 1) "Amanhã · " else "") + df.format(Date(start)).replaceFirstChar { it.uppercase() }, 16f, Color.WHITE, true))
         val sunUp = SkyMath.crossings(start, end, 60_000, -0.833) { SkyMath.sunAlt(it, d.lat, d.lon) }
         val rise = sunUp.firstOrNull { it.second }?.first; val set = sunUp.lastOrNull { !it.second }?.first
-        c.addView(t("☀ Nasce ${rise?.let { hf.format(Date(it)) } ?: "-"} · põe ${set?.let { hf.format(Date(it)) } ?: "-"}"))
         val golden = SkyMath.windows(start, end, 120_000) { val a = SkyMath.sunAlt(it, d.lat, d.lon); a > -4 && a < 6 }
         val blue = SkyMath.windows(start, end, 120_000) { val a = SkyMath.sunAlt(it, d.lat, d.lon); a > -6 && a <= -4 }
-        c.addView(t("Luz dourada: " + golden.joinToString("  e  ") { "${hf.format(Date(it.first))}–${hf.format(Date(it.second))}" }, 13f, Ui.ACCENT))
-        c.addView(t("Hora azul: " + blue.joinToString("  e  ") { "${hf.format(Date(it.first))}–${hf.format(Date(it.second))}" }, 13f, Color.rgb(120, 170, 255)))
+        fun span(p: Pair<Long, Long>) = "${hf.format(Date(p.first))}–${hf.format(Date(p.second))}"
+        // de tarde é o que mais interessa no mesmo dia; de manhã fica nos detalhes
+        val gEve = golden.lastOrNull(); val bEve = blue.lastOrNull()
+        c.addView(t("☀ Luz dourada ${gEve?.let { span(it) } ?: "-"} · hora azul ${bEve?.let { span(it) } ?: "-"}", 13f, Ui.ACCENT))
         val dayH = hours.filter { it.sunAlt > -6 }
         if (dayH.isNotEmpty()) {
-            val maxRain = dayH.maxOf { it.rainProb }
             val avgCloud = dayH.map { it.cloud }.average().roundToInt()
             val maxGust = dayH.maxOf { it.gust }
             val tmin = hours.minOf { it.temp }; val tmax = hours.maxOf { it.temp }
-            c.addView(t("Céu ${SkyForecast.skyText(avgCloud)} ($avgCloud% de nuvens) · chuva até $maxRain% · ${tmin.roundToInt()}–${tmax.roundToInt()} °C"))
-            c.addView(t("Vento com rajadas até ${maxGust.roundToInt()} km/h" + if (maxGust > 38) " · ruim para o drone" else if (maxGust > 28) " · drone com cuidado" else " · bom para o drone"))
-            // linha do dia de 3 em 3 horas
-            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (h in dayH.filterIndexed { i, _ -> i % 2 == 0 }) {
-                val cell = Ui.text(this, "${SimpleDateFormat("HH", Locale.US).format(Date(h.time))}h\n${h.cloud}%\n${if (h.rainProb > 0) "☂${h.rainProb}%" else "·"}", 11f, Color.WHITE).apply {
-                    gravity = Gravity.CENTER; setPadding(dp(5), dp(4), dp(5), dp(4))
-                    background = GradientDrawable().apply { cornerRadius = dp(6).toFloat(); setColor(Color.argb(70, 255, 255, 255 - min(255, h.cloud * 2))) }
-                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginEnd = dp(4) }
-                }
-                row.addView(cell)
+            c.addView(t("${SkyForecast.skyText(avgCloud).replaceFirstChar { it.uppercase() }} · ${tmin.roundToInt()}–${tmax.roundToInt()} °C · " +
+                (if (maxGust > 38) "ruim para o drone" else if (maxGust > 28) "drone com cuidado" else "bom para o drone")))
+            // chuva: frase + barra de horas
+            val wet = dayH.filter { it.rainProb >= 30 }
+            val rainTxt = if (wet.isEmpty()) "Sem chuva prevista de dia" else {
+                val peak = wet.maxByOrNull { it.rainProb }!!
+                "Chuva das ${hh.format(Date(wet.first().time))} às ${hh.format(Date(wet.last().time + 3600_000))}" +
+                    (if (wet.size > 1) ", mais forte às ${hh.format(Date(peak.time))}" else "") + " (até ${peak.rainProb}%)"
             }
-            c.addView(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) })
+            c.addView(t("☂ $rainTxt", 13f, Color.rgb(150, 190, 240)))
+            hourBar(c, dayH, { rainColor(it.rainProb) })
+            val box = details(c)
+            box.addView(t("Nasce ${rise?.let { hf.format(Date(it)) } ?: "-"} · põe ${set?.let { hf.format(Date(it)) } ?: "-"}"))
+            box.addView(t("Luz dourada: " + golden.joinToString("  e  ") { span(it) }, 12f, Ui.ACCENT))
+            box.addView(t("Hora azul: " + blue.joinToString("  e  ") { span(it) }, 12f, Color.rgb(120, 170, 255)))
+            box.addView(t("Rajadas até ${maxGust.roundToInt()} km/h", 12f))
+            for (h in dayH) box.addView(t("${hh.format(Date(h.time))}  ·  ${cloudWords(h)} (${h.cloud}%)  ·  chuva ${h.rainProb}%  ·  ${h.temp.roundToInt()} °C", 12f, 0xFFCCCCCC.toInt()))
         }
-        content.addView(c)
+        into.addView(c)
     }
 
-    private fun nightCard(d: SkyForecast.Data, noon: Long, k: Int) {
+    private fun nightCard(d: SkyForecast.Data, noon: Long, k: Int, into: LinearLayout) {
         val end = noon + 24 * 3600_000L
         val night = d.hours.filter { it.time in noon until end && it.sunAlt < -12 }
         if (night.isEmpty()) return
         val c = card()
-        c.addView(t(if (k == 0) "Esta noite" else "Noite de ${SimpleDateFormat("dd/MM", Locale.US).format(Date(noon))}", 17f, Color.WHITE, true))
-        val dark = SkyMath.windows(noon, end, 120_000) { SkyMath.sunAlt(it, d.lat, d.lon) < -18 }.firstOrNull()
-        c.addView(t("Céu escuro de verdade: " + (dark?.let { "${hf.format(Date(it.first))}–${hf.format(Date(it.second))}" } ?: "-")))
-        val mid = noon + 12 * 3600_000L
-        val illum = (SkyMath.moonIllumination(mid).first * 100).roundToInt()
+        val best = night.maxByOrNull { it.astro }!!
+        val label = SkyForecast.label(best.astro)
+        // selo + título
+        c.addView(Ui.row(this,
+            Ui.text(this, "  $label · ${best.astro}  ", 12f, Color.rgb(10, 14, 30), true).apply {
+                background = Ui.rounded(SkyForecast.color(best.astro), dp(8).toFloat()); setPadding(dp(6), dp(3), dp(6), dp(3))
+            },
+            Ui.text(this, if (k == 0) "  Esta noite" else "  Noite de ${SimpleDateFormat("dd/MM", Locale.US).format(Date(noon))}", 14f, 0xFFBBBBBB.toInt())))
+        // janela: horas seguidas perto da melhor nota
+        val idx = night.indexOf(best)
+        var a = idx; var b = idx
+        while (a > 0 && night[a - 1].astro >= best.astro - 6 && night[a - 1].astro > 0) a--
+        while (b < night.size - 1 && night[b + 1].astro >= best.astro - 6 && night[b + 1].astro > 0) b++
         val moonX = SkyMath.crossings(noon, end, 120_000, 0.0) { SkyMath.moonAlt(it, d.lat, d.lon) }
         val mr = moonX.firstOrNull { it.second }?.first; val ms = moonX.firstOrNull { !it.second }?.first
-        c.addView(t("☾ ${SkyMath.moonPhaseName(mid)} ($illum%) · nasce ${mr?.let { hf.format(Date(it)) } ?: "-"} · põe ${ms?.let { hf.format(Date(it)) } ?: "-"}"))
-        val mw = SkyMath.windows(noon, end, 300_000) { SkyMath.sunAlt(it, d.lat, d.lon) < -18 && SkyMath.galacticCenterAlt(it, d.lat, d.lon) > 15 }
-        c.addView(t("Via Láctea (centro): " + if (mw.isEmpty()) "abaixo do horizonte nesta época (dá para ver a faixa mais fraca)" else
-            mw.joinToString(" e ") { "${hf.format(Date(it.first))}–${hf.format(Date(it.second))}" }, 13f, Color.rgb(190, 170, 255)))
-        val best = night.maxByOrNull { it.astro }!!
-        c.addView(t("Melhor hora: ${hf.format(Date(best.time))} · nota ${best.astro} (${SkyForecast.label(best.astro)})", 15f, SkyForecast.color(best.astro), true))
-        // barras hora a hora
-        for (h in night) {
-            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(2), 0, dp(2)) }
-            line.addView(Ui.text(this, SimpleDateFormat("HH'h'", Locale.US).format(Date(h.time)), 12f, Color.WHITE).apply { width = dp(38) })
-            val bar = TextView(this).apply {
-                background = GradientDrawable().apply { cornerRadius = dp(4).toFloat(); setColor(SkyForecast.color(h.astro)) }
-                layoutParams = LinearLayout.LayoutParams(dp(4) + dp(1) * max(1, h.astro), dp(14))
-            }
-            line.addView(bar)
-            line.addView(Ui.text(this, "  ${h.astro} · nuvens ${h.low}/${h.mid}/${h.high}%" + (if (h.moonAlt > 0) " · Lua no céu" else "") +
-                (if (h.humidity >= 95) " · névoa" else ""), 11f, 0xFFCCCCCC.toInt()))
-            c.addView(line)
+        var from = night[a].time - 1800_000L
+        // a Lua se põe no meio da janela: começa depois que ela some
+        if (ms != null && ms in from..night[b].time && night[a].moonAlt > 0) from = maxOf(from, ms + 300_000L)
+        val to = night[b].time + 1800_000L
+        val title = if (best.astro <= 0) "Céu ruim a noite toda" else "Melhor das ${hf.format(Date(from))} às ${hf.format(Date(to))}"
+        c.addView(t(title, 17f, Color.WHITE, true))
+        // por quê, em uma frase
+        val why = mutableListOf<String>()
+        if (ms != null && ms <= to && ms >= noon && best.moonAlt <= 0 && best.moonIllum > 0.3) why += "Depois que a Lua se põe."
+        else if (best.moonAlt > 0 && best.moonIllum > 0.5) why += "Lua forte no céu."
+        why += when (cloudWords(best)) {
+            "véu fino" -> "Véu fino de nuvens altas: só as estrelas brilhantes."
+            "fechado" -> "Céu fechado: não vale sair."
+            "limpo" -> "Céu limpo."
+            else -> "Nuvens parciais: dá entre elas."
         }
-        c.addView(t("nuvens = baixas/médias/altas", 10f, 0xFF888888.toInt()).apply { typeface = Typeface.DEFAULT })
+        if (best.humidity >= 95) why += "Pode ter névoa."
+        c.addView(t(why.joinToString(" "), 13f, 0xFFBBBBBB.toInt()))
+        hourBar(c, night, { if (it.astro <= 0) Color.rgb(70, 70, 80) else SkyForecast.color(it.astro) }, best)
+        // marcas: Lua e névoa
+        val marks = mutableListOf<String>()
+        ms?.let { if (it in noon..end) marks += "☾ Lua até ${hf.format(Date(it))}" }
+        night.drop(idx + 1).firstOrNull { it.humidity >= 95 }?.let { marks += "névoa a partir das ${hh.format(Date(it.time))}" }
+        if (marks.isNotEmpty()) c.addView(t(marks.joinToString("  ·  "), 12f, 0xFFAAAAAA.toInt()))
+        val box = details(c)
+        val dark = SkyMath.windows(noon, end, 120_000) { SkyMath.sunAlt(it, d.lat, d.lon) < -18 }.firstOrNull()
+        box.addView(t("Céu escuro de verdade: " + (dark?.let { "${hf.format(Date(it.first))}–${hf.format(Date(it.second))}" } ?: "-"), 12f))
+        val mid = noon + 12 * 3600_000L
+        val illum = (SkyMath.moonIllumination(mid).first * 100).roundToInt()
+        box.addView(t("☾ ${SkyMath.moonPhaseName(mid)} ($illum%) · nasce ${mr?.let { hf.format(Date(it)) } ?: "-"} · põe ${ms?.let { hf.format(Date(it)) } ?: "-"}", 12f))
+        val mw = SkyMath.windows(noon, end, 300_000) { SkyMath.sunAlt(it, d.lat, d.lon) < -18 && SkyMath.galacticCenterAlt(it, d.lat, d.lon) > 15 }
+        box.addView(t("Via Láctea (centro): " + if (mw.isEmpty()) "abaixo do horizonte nesta época" else
+            mw.joinToString(" e ") { "${hf.format(Date(it.first))}–${hf.format(Date(it.second))}" }, 12f, Color.rgb(190, 170, 255)))
+        for (h in night) box.addView(t("${hh.format(Date(h.time))}  ·  nota ${h.astro}  ·  ${cloudWords(h)}" +
+            (if (h.moonAlt > 0) " · Lua no céu" else "") + (if (h.humidity >= 95) " · névoa" else ""), 12f, 0xFFCCCCCC.toInt()))
+        into.addView(c)
+    }
+
+    /** Próximos dias: uma linha; tocando, abre o dia e a noite completos. */
+    private fun nextDayRow(d: SkyForecast.Data, start: Long, k: Int) {
+        val hours = d.hours.filter { it.time in start until start + 86_400_000L }
+        if (hours.isEmpty()) return
+        val night = d.hours.filter { it.time in start + 12 * 3600_000L until start + 36 * 3600_000L && it.sunAlt < -12 }
+        val bestN = night.maxOfOrNull { it.astro } ?: 0
+        val dayH = hours.filter { it.sunAlt > -6 }
+        val avgCloud = if (dayH.isEmpty()) 0 else dayH.map { it.cloud }.average().roundToInt()
+        val rain = dayH.maxOfOrNull { it.rainProb } ?: 0
+        val name = (if (k == 1) "Amanhã" else SimpleDateFormat("EEE dd", Locale("pt", "BR")).format(Date(start)).replaceFirstChar { it.uppercase() })
+        val c = card()
+        val row = Ui.text(this, "$name  ·  ${SkyForecast.skyText(avgCloud)}, chuva até $rain%  ·  noite ${SkyForecast.label(bestN).lowercase()} ($bestN)  ▾", 13f, Color.WHITE)
+        c.addView(row)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
+        var built = false
+        row.setOnClickListener {
+            if (!built) { dayCard(d, start, k, box); nightCard(d, start + 12 * 3600_000L, k, box); built = true }
+            box.visibility = if (box.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+        }
+        c.addView(box)
         content.addView(c)
     }
 }

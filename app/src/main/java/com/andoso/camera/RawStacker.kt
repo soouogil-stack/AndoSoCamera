@@ -92,6 +92,12 @@ class RawStacker(
     private var sky: SkyRegion? = null
     private var ref: List<Star>? = null
     private var refTime = 0L
+    private var lastGood: Rigid? = null
+    private var lastGoodMin = 0.0
+    private var subIndex = 0
+    private var hotA: BooleanArray? = null
+    private var hot: BooleanArray? = null
+    var horizonUsed = 0f; private set
     /** Correção de vinheta do sensor (o RAW vem sem ela): ganhos por canal numa grade pequena. */
     private var shade: Array<FloatArray>? = null
     private var shadeW = 0; private var shadeH = 0
@@ -113,16 +119,13 @@ class RawStacker(
         result?.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { m ->
             shadeW = m.columnCount; shadeH = m.rowCount
             // canais do mapa: 0 R, 1 G par, 2 G ímpar, 3 B
-            shade = Array(3) { c ->
-                FloatArray(shadeW * shadeH) { k ->
-                    val col = k % shadeW; val row = k / shadeW
-                    when (c) {
-                        0 -> m.getGainFactor(0, col, row)
-                        1 -> (m.getGainFactor(1, col, row) + m.getGainFactor(2, col, row)) / 2f
-                        else -> m.getGainFactor(3, col, row)
-                    }
-                }
+            // só a parte de luminância (verde) e com 60% da força: a correção cheia deixava bordas claras e roxas
+            val g = FloatArray(shadeW * shadeH) { k ->
+                val col = k % shadeW; val row = k / shadeW
+                val v = (m.getGainFactor(1, col, row) + m.getGainFactor(2, col, row)) / 2f
+                1f + 0.6f * (v - 1f)
             }
+            shade = arrayOf(g, g, g)
         }
         result?.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { t ->
             for (r in 0..2) for (c in 0..2) ccm[r * 3 + c] = t.getElement(c, r).toFloat()
@@ -139,7 +142,6 @@ class RawStacker(
         if (acc == null) {
             w = sub.w; h = sub.h
             acc = FloatArray(w * h * 3); cnt = ShortArray(w * h); lin = FloatArray(w * h * 3); det = IntArray(w * h)
-            sky = SkyRegion(w, h, exifOrientation, horizon)
         }
         if (sub.w != w || sub.h != h) { rejected++; return false }
         val l = lin!!; val s = sub.sum; val n = sub.count.toFloat()
@@ -152,6 +154,11 @@ class RawStacker(
             while (i < l.size) { l[i] = (s[i] - bl) / div * g; i += 3 }
         }
         applyShading(l)
+        if (sky == null) {
+            horizonUsed = if (horizon < 0f) HorizonAuto.detect(w, h, exifOrientation) { x, y -> lum(l, (y * w + x) * 3) * 8f } else horizon
+            sky = SkyRegion(w, h, exifOrientation, horizonUsed)
+        }
+        trackHot(l)
         fixHot(l)
         val stars = detectStars(l)
         val r = ref
@@ -164,10 +171,17 @@ class RawStacker(
         } else {
             val minutes = (System.currentTimeMillis() - refTime) / 60000.0
             val est = if (stars.size >= 4 && r.size >= 4) StarAlign.estimate(r, stars) else null
-            val t = est?.takeIf { StarAlign.plausible(it, w, h, minutes) }
+            var t = est?.takeIf { StarAlign.plausible(it, w, h, minutes) }
+            var predicted = false
+            if (t != null) { lastGood = t; lastGoodMin = minutes }
+            else lastGood?.let { g ->
+                val ratio = minutes / lastGoodMin
+                if (lastGoodMin > 0.1 && ratio <= 3.0) { t = Rigid(g.theta * ratio, g.tx * ratio, g.ty * ratio, 0); predicted = true }
+            }
             accumulate(l, t)
             added++
-            lastInfo = if (t != null) "alinhada · ${t.inliers} estrelas · giro ${"%.2f".format(Math.toDegrees(t.theta))}°"
+            lastInfo = if (predicted) "nuvem: seguiu o movimento do céu medido antes"
+                else if (t != null) "alinhada · ${t.inliers} estrelas · giro ${"%.2f".format(Math.toDegrees(t.theta))}°"
                 else if (est != null) "alinhamento estranho (nuvem?), somada sem alinhar"
                 else "poucas estrelas, somada sem alinhar"
         }
@@ -211,6 +225,36 @@ class RawStacker(
                 if (ratio[c] > 2f) spikes++ else if (ratio[c] < 0.5f) calm++
             }
             if (spikes == 1 && calm == 2) for (c in 0..2) if (ratio[c] > 2f) l[i + c] = mean[c]
+        }
+    }
+
+    /**
+     * Pixels quentes "mornos" ficam sempre no mesmo lugar do sensor; as estrelas andam. Compara picos
+     * da sub-pilha 1, 16 e 31 (uns 45 s entre elas): o que se repete nas três é defeito do sensor e é
+     * apagado em todas as próximas (senão vira arco quando o app gira as fotos para seguir o céu).
+     */
+    private fun trackHot(l: FloatArray) {
+        val idx = subIndex++
+        if (idx == 0 || idx == 15 || idx == 30) {
+            val m = BooleanArray(w * h)
+            for (y in 1 until h - 1) for (x in 1 until w - 1) {
+                val i = (y * w + x) * 3
+                val v = lum(l, i)
+                val nb = (lum(l, i - 3) + lum(l, i + 3) + lum(l, i - w * 3) + lum(l, i + w * 3)) / 4f
+                if (v > nb * 1.6f + 0.004f) m[y * w + x] = true
+            }
+            when (idx) {
+                0 -> hotA = m
+                15 -> { val a = hotA!!; for (k in m.indices) m[k] = m[k] && a[k]; hot = m; hotA = null }
+                else -> { val hh = hot ?: m; for (k in m.indices) hh[k] = hh[k] && m[k]; hot = hh }
+            }
+            hot?.let { hh -> if (idx >= 15) AppLog.i("raw", "pixels quentes achados: ${hh.count { it }}") }
+        }
+        val hh = hot ?: return
+        for (y in 1 until h - 1) for (x in 1 until w - 1) {
+            if (!hh[y * w + x]) continue
+            val i = (y * w + x) * 3
+            for (c in 0..2) l[i + c] = (l[i - 3 + c] + l[i + 3 + c] + l[i - w * 3 + c] + l[i + w * 3 + c]) / 4f
         }
     }
 
@@ -306,36 +350,71 @@ class RawStacker(
             m[k + 2] = ccm[6] * r + ccm[7] * g + ccm[8] * b
         }
         acc = null; cnt = null; det = null
-        // ponto preto por canal no céu (tira o tom laranja da cidade) e topo pela luminância
-        val hist = Array(4) { IntArray(65536) }
-        var tot = 0
-        var i = 0
-        while (i < w * h) {
-            if (sk.isSky(i % w, i / w)) {
-                val k = i * 3
-                for (c in 0..2) hist[c][(m[k + c] * 65535f).toInt().coerceIn(0, 65535)]++
-                hist[3][(max(m[k], max(m[k + 1], m[k + 2])) * 65535f).toInt().coerceIn(0, 65535)]++
-                tot++
-            }
-            i += 5
+        // 1) linear → inteiros (topo do céu em ~3600 de 4080) para tirar o brilho da cidade, ainda em linear
+        val topLin = run {
+            val hh = IntArray(65536); var t = 0; var q = 0
+            while (q < w * h) { if (sk.isSky(q % w, q / w)) { val k = q * 3; hh[(max(m[k], max(m[k + 1], m[k + 2])) * 65535f).toInt().coerceIn(0, 65535)]++; t++ }; q += 5 }
+            if (t < 100) return null
+            max(1e-4f, Finishing.percentileOf(hh, t, 0.999f) / 65535f)
         }
-        if (tot < 100) return null
-        val bp = FloatArray(3) { Finishing.percentileOf(hist[it], tot, 0.02f) / 65535f }
-        val top = max(1e-4f, Finishing.percentileOf(hist[3], tot, 0.9995f) / 65535f - bp.minOrNull()!!)
-        // asinh: abre as sombras (estrelas fracas) sem estourar as fortes; a = 40 é um realce forte e limpo
-        val k = 40f
-        val norm = asinh(k)
+        val scale = 3600f / topLin
         val hi = IntArray(w * h * 3)
+        for (q in 0 until w * h * 3) hi[q] = (m[q] * scale).roundToInt().coerceIn(0, 4080)
+        if (lightPollution) Finishing.removeGradient(hi, w, h, sk)
+        for (q in 0 until w * h * 3) m[q] = hi[q] / 4080f
+        // 2) cor do fundo neutra: cada canal tem o fundo do céu levado à média dos três (some o laranja/lilás)
+        val bins = 4096
+        val hc = Array(3) { IntArray(bins) }; val hg = IntArray(bins)
+        var ts = 0; var tg = 0
+        var q = 0
+        while (q < w * h) {
+            val k = q * 3
+            if (sk.weight(q % w, q / w) > 0.5f) {
+                for (c in 0..2) hc[c][(m[k + c] * (bins - 1)).toInt().coerceIn(0, bins - 1)]++
+                ts++
+            } else { hg[(max(m[k], max(m[k + 1], m[k + 2])) * (bins - 1)).toInt().coerceIn(0, bins - 1)]++; tg++ }
+            q += 3
+        }
+        if (ts < 100) return null
+        val bg = FloatArray(3) { Finishing.percentileOf(hc[it], ts, 0.5f) / (bins - 1) }
+        val bgMean = (bg[0] + bg[1] + bg[2]) / 3f
         for (p in 0 until w * h) {
-            val q = p * 3
+            val k = p * 3
+            if (sk.weight(p % w, p / w) <= 0f) continue
+            for (c in 0..2) m[k + c] = (m[k + c] - bg[c] + bgMean).coerceAtLeast(0f)
+        }
+        // 3) curva do céu: preto um pouco abaixo do fundo, fundo indo para ~13% de cinza (céu escuro, não lavado)
+        val hl = IntArray(bins); q = 0; var tl = 0
+        while (q < w * h) { if (sk.weight(q % w, q / w) > 0.5f) { val k = q * 3; hl[(max(m[k], max(m[k + 1], m[k + 2])) * (bins - 1)).toInt().coerceIn(0, bins - 1)]++; tl++ }; q += 3 }
+        val p16 = Finishing.percentileOf(hl, tl, 0.16f) / (bins - 1)
+        val p50 = Finishing.percentileOf(hl, tl, 0.5f) / (bins - 1)
+        val sigma = max(1e-5f, p50 - p16)
+        val black = max(0f, bgMean - 2.5f * sigma)
+        val topS = max(black + 1e-4f, Finishing.percentileOf(hl, tl, 0.9995f) / (bins - 1))
+        val x0 = ((bgMean - black) / (topS - black)).coerceIn(1e-5f, 0.5f)
+        var lo = 0.5f; var hiK = 600f
+        repeat(40) { val mid = (lo + hiK) / 2; if (asinh(mid * x0) / asinh(mid) < 0.13f) lo = mid else hiK = mid }
+        val kS = lo; val nS = asinh(kS)
+        // 4) curva própria do chão: suave, pelo brilho do próprio chão (luzes não estouram)
+        val gTop = if (tg > 50) max(1e-4f, Finishing.percentileOf(hg, tg, 0.995f) / (bins - 1)) else 1f
+        val kG = 4f; val nG = asinh(kG)
+        val outHi = hi
+        for (p in 0 until w * h) {
+            val k = p * 3
+            val wt = sk.weight(p % w, p / w)
             for (c in 0..2) {
-                val v = ((m[q + c] - bp[c]) / top).coerceAtLeast(0f)
-                hi[q + c] = (asinh(k * min(v, 4f)) / norm * 4080f * 0.92f).roundToInt().coerceIn(0, 4080)
+                val v = m[k + c]
+                val ys = if (wt > 0f) asinh(kS * ((v - black) / (topS - black)).coerceIn(0f, 3f)) / nS else 0f
+                val yg = if (wt < 1f) asinh(kG * (v / gTop).coerceIn(0f, 2f)) / nG else 0f
+                val y = (ys * wt + yg * (1f - wt)).coerceIn(0f, 1f)
+                outHi[k + c] = (y * 4080f).roundToInt()
             }
         }
+        AppLog.i("raw", "acabamento: fundo ${"%.4f".format(bgMean)} · ruído ${"%.4f".format(sigma)} · curva k=${"%.0f".format(kS)} · céu ${(horizonUsed * 100).toInt()}%")
         lin = null
         val out = IntArray(w * h)
-        Finishing.finish(hi, w, h, sk, lightPollution, stretch, out)
+        // só converte para 8 bits com pontilhado (o realce já foi feito acima)
+        Finishing.finish(outHi, w, h, sk, false, false, out)
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 }

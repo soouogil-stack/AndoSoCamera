@@ -68,7 +68,7 @@ object Recipes {
         s.astroLightPollution = city; s.astroStretch = true
         s.astroTrailTail = false; s.astroSaveDng = false; s.astroHalfRes = false
         s.astroWb = WbPreset.NOITE; s.astroNoiseReductionOff = true
-        s.astroHorizon = 0.65f
+        s.astroHorizon = 0.65f; s.astroHorizonAuto = true
         s.timerSec = 3                      // o toque no botão não treme a primeira foto
         s.meteorMinutes = 60; s.meteorSens = 1
         when (s.astroSub) {
@@ -137,6 +137,7 @@ object Recipes {
             i("frames", { it.astroFrames }, { s, v -> s.astroFrames = v }),
             f("gap", { it.astroGapSec }, { s, v -> s.astroGapSec = v }),
             f("hor", { it.astroHorizon }, { s, v -> s.astroHorizon = v }),
+            b("hauto", { it.astroHorizonAuto }, { s, v -> s.astroHorizonAuto = v }),
             b("lp", { it.astroLightPollution }, { s, v -> s.astroLightPollution = v }),
             b("str", { it.astroStretch }, { s, v -> s.astroStretch = v }),
             b("tail", { it.astroTrailTail }, { s, v -> s.astroTrailTail = v }),
@@ -197,7 +198,7 @@ object Recipes {
         Mode.ASTRO -> "Seu celular segura cada foto no máximo 1/3 s (limite da Motorola). Por isso o app grava em fluxo contínuo, " +
             "junta centenas de quadros e usa ISO mais alto: o empilhamento tira o ruído.\n\n" + if (s.skyPlace == SkyPlace.CIDADE)
             "Cidade: fotos curtas com ISO baixo e muitas fotos. Assim o brilho laranja da cidade não estoura o céu " +
-                "e o app junta tudo para tirar o ruído. Linha do horizonte em 65%: arraste o ajuste se o chão ocupar mais. " +
+                "e o app junta tudo para tirar o ruído. O app acha a linha do horizonte sozinho (dá para desligar em Ajustes). " +
                 "Timer de 3 s para o toque não tremer. Use apoio e limpe a lente: gordura faz riscos nas luzes."
         else
             "Céu escuro: lente principal (f/1.8), fotos de até 15–20 s (mais que isso as estrelas viram traço) com ISO 1600 " +

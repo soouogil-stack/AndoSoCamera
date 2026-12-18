@@ -209,4 +209,22 @@ object Storage {
         val dir = ctx.getExternalFilesDir(null) ?: ctx.filesDir
         return try { android.os.StatFs(dir.absolutePath).availableBytes } catch (_: Exception) { 0L }
     }
+
+    /** Última foto ou vídeo do app (na pasta DCIM/AndoSo), para a miniatura voltar depois de fechar o app. */
+    fun latest(ctx: Context): android.net.Uri? {
+        val col = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        val proj = arrayOf(MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE)
+        val sel = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ? AND (${MediaStore.Files.FileColumns.MEDIA_TYPE}=? OR ${MediaStore.Files.FileColumns.MEDIA_TYPE}=?)"
+        val args = arrayOf("DCIM/$FOLDER%", MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE.toString(), MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO.toString())
+        return try {
+            ctx.contentResolver.query(col, proj, sel, args, "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
+                if (!c.moveToFirst()) return null
+                val id = c.getLong(0)
+                val type = c.getInt(1)
+                if (type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO)
+                    android.content.ContentUris.withAppendedId(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), id)
+                else android.content.ContentUris.withAppendedId(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL), id)
+            }
+        } catch (e: Exception) { AppLog.i("salvo", "não achei a última foto: ${e.message}"); null }
+    }
 }

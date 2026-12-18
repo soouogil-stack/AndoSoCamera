@@ -80,6 +80,7 @@ class Settings {
     var astroWb = WbPreset.NOITE
     var astroNoiseReductionOff = true
     var astroFast = true          // fluxo contínuo (sem tempo morto entre fotos)
+    var astroHorizonAuto = true   // o app acha a linha do horizonte sozinho (Céu)
     var astroRaw = true           // empilhar em RAW (dados puros do sensor) quando a câmera deixa
     var meteorMinutes = 60        // 0 = até tocar em parar
     var meteorSens = 1            // 0 baixa · 1 média · 2 alta
@@ -157,3 +158,7 @@ object Fmt {
             if (m >= 10f) "${m.roundToInt()} m" else String.format(Locale.US, "%.1f m", m)
         }
 }
+
+
+/** Horizonte passado ao empilhamento: -1 = automático. */
+val Settings.horizonForStack: Float get() = if (astroHorizonAuto && astroSub == AstroSub.CEU) -1f else astroHorizon

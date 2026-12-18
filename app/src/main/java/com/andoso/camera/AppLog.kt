@@ -21,6 +21,14 @@ object AppLog {
         val f = File(ctx.filesDir, "registro.txt")
         if (f.exists() && f.length() > 400_000) f.writeText(f.readLines().takeLast(800).joinToString("\n") + "\n")
         file = f
+        // o registro continua de uma abertura para outra: o relatório de manhã ainda mostra a noite anterior
+        try {
+            if (f.exists()) synchronized(this) {
+                val old = f.readLines().takeLast(MAX_LINES)
+                lines.clear(); lines.addAll(old)
+                if (old.isNotEmpty()) lines.addLast("────────── app aberto de novo ──────────")
+            }
+        } catch (_: Exception) {}
         installCrashHandler(ctx)
         i("app", "Aberto · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}")
     }

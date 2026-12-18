@@ -71,7 +71,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                         if (idx == 0) {
                             exif = Storage.exifOrientationOf(bytes)
                             when (sub) {
-                                AstroSub.CEU -> stacker = AstroStacker(exif, s.astroHorizon, dark, sample)
+                                AstroSub.CEU -> stacker = AstroStacker(exif, s.horizonForStack, dark, sample)
                                 AstroSub.RASTRO -> trail = TrailStacker(dark, sample)
                                 AstroSub.TIMELAPSE, AstroSub.METEOROS -> {}
                             }
@@ -189,7 +189,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                                 if (tr.added % 2 == 1) ui.preview(tr.preview())
                             }
                             else -> {
-                                val st = stacker ?: AstroStacker(exif, s.astroHorizon, dark?.takeIf { it.w == w && it.h == h }, 1).also { stacker = it }
+                                val st = stacker ?: AstroStacker(exif, s.horizonForStack, dark?.takeIf { it.w == w && it.h == h }, 1).also { stacker = it }
                                 st.addPixels(px, w, h)
                                 ui.preview(st.preview())
                                 ui.progress("Quadros ${frames.get()}/$n · sub-pilhas ${st.added} (${st.rejected} rejeitadas) · ${st.lastInfo}")
@@ -208,7 +208,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
             engine.proc.execute {
                 try {
                     guard(ui) {
-                        val st = rawStacker ?: RawStacker(c.ch, engine.lastResult, exif, s.astroHorizon).also { rawStacker = it }
+                        val st = rawStacker ?: RawStacker(c.ch, engine.lastResult, exif, s.horizonForStack).also { rawStacker = it }
                         st.add(a)
                         ui.preview(st.preview())
                         ui.progress("RAW · quadros ${frames.get()}/$n · sub-pilhas ${st.added} (${st.rejected} rejeitadas) · ${st.lastInfo}")
@@ -225,7 +225,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
             onImage = { img ->
                 if (img.format == android.graphics.ImageFormat.RAW_SENSOR) {
                     if (rawChan == null) {
-                        rawChan = RawStacker(c.ch, null, exif, s.astroHorizon).chanAt
+                        rawChan = RawStacker(c.ch, null, exif, s.horizonForStack).chanAt
                         rawPool.offer(RawSub(img.width / 2, img.height / 2)); rawPool.offer(RawSub(img.width / 2, img.height / 2))
                     }
                     var r = rawCurrent.get()

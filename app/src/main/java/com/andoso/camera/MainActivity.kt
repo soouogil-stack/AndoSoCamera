@@ -175,6 +175,15 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         orientationListener.enable()
         if (::skyBadge.isInitialized) updateSkyBadge()
         if (mode == Mode.ASTRO) SkyAuto.refreshIfNeeded(this) { if (::skyBadge.isInitialized) updateSkyBadge() }
+        // miniatura da última foto/vídeo do app, mesmo depois de fechar e abrir de novo
+        if (lastUri == null && ::engine.isInitialized && !engine.proc.isShutdown) {
+            try {
+                engine.proc.execute {
+                    val u = Storage.latest(this)
+                    if (u != null) runOnUiThread { if (lastUri == null && !isDestroyed) { lastUri = u; loadThumb(u) } }
+                }
+            } catch (_: java.util.concurrent.RejectedExecutionException) {}
+        }
         if (hasCameraPermission()) startCamera()
         main.post(statusTick)
         main.post(analyzeTick)
@@ -600,7 +609,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         ensureRecipe(c)
         overlay.histogram = null; overlay.mask = null
         overlay.showHorizon = mode == Mode.ASTRO && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.METEOROS)
-        overlay.horizon = settings.astroHorizon
+        overlay.horizon = if (settings.horizonForStack < 0f) 1f else settings.astroHorizon
         overlay.levelDeg = null
         overlay.invalidate()
         when (mode) {
@@ -737,7 +746,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                 val cal = settings.infinityCal[engine.lensKey()] ?: 0f
                 out += (if (cal == 0f) "∞" else "∞+") to "focus"
                 if (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.METEOROS)
-                    out += (if (settings.astroHorizon >= 0.99f) "só céu" else "${(settings.astroHorizon * 100).roundToInt()}% céu") to "horizon"
+                    out += (if (settings.horizonForStack < 0f) "horizonte auto" else if (settings.astroHorizon >= 0.99f) "só céu" else "${(settings.astroHorizon * 100).roundToInt()}% céu") to "horizon"
                 timer()
             }
             Mode.LUA -> {
@@ -1095,7 +1104,12 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         updateAstroTotal()
 
         if (settings.astroSub == AstroSub.CEU) {
-            add("horizon", Ui.slider(this, "Horizonte", 21, (settings.astroHorizon * 20).roundToInt(),
+            add("horizon", Ui.toggle(this, "Horizonte automático", settings.astroHorizonAuto) {
+                settings.astroHorizonAuto = it
+                val keep = panelOpen
+                buildPanel(); panelOpen = keep; applyPanel()
+            })
+            if (!settings.astroHorizonAuto) add("horizon", Ui.slider(this, "Horizonte", 21, (settings.astroHorizon * 20).roundToInt(),
                 { p -> if (p == 20) "só céu" else "${p * 5}% céu" }) { p ->
                 settings.astroHorizon = p / 20f; overlay.horizon = settings.astroHorizon; overlay.invalidate()
             })
@@ -1356,9 +1370,13 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private fun openLast() {
         val u = lastUri ?: return toast("Nenhuma foto ainda")
         val type = contentResolver.getType(u) ?: "image/*"
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(u, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        // abre direto no Google Fotos (o app de fotos do Motorola), sem perguntar qual programa usar
         try {
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        } catch (_: Exception) { toast("Abra pela Galeria/Google Fotos (pasta AndoSo)") }
+            startActivity(Intent(view).setPackage("com.google.android.apps.photos"))
+            return
+        } catch (_: Exception) {}
+        try { startActivity(view) } catch (_: Exception) { toast("Abra pela Galeria/Google Fotos (pasta AndoSo)") }
     }
 
     // ------------------------------------------------------------------ tarefas periódicas

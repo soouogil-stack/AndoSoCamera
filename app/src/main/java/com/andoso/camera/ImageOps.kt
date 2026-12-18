@@ -210,7 +210,7 @@ object StarAlign {
      * cabe no movimento real do céu (com folga) e com estrelas suficientes.
      */
     fun plausible(t: Rigid, w: Int, h: Int, minutes: Double): Boolean {
-        if (t.inliers < 5) return false
+        if (t.inliers in 1..3) return false
         val maxRot = Math.toRadians(0.5 + 0.3 * minutes)
         if (kotlin.math.abs(t.theta) > maxRot) return false
         // quanto o centro da foto anda com essa transformação
@@ -372,5 +372,56 @@ class DarkFrame(val w: Int, val h: Int, val data: ByteArray) {
             sum = null; px = null
             return DarkFrame(w, h, d)
         }
+    }
+}
+
+
+/**
+ * Acha onde o céu acaba olhando faixas de cima para baixo (na foto já girada): o céu é liso;
+ * o chão da cidade tem luzes, prédios escuros contra o céu e muita variação. 1 = foto toda de céu.
+ */
+object HorizonAuto {
+    fun detect(w: Int, h: Int, exif: Int, lum: (Int, Int) -> Float): Float {
+        val deg = Storage.degreesFromExif(exif)
+        val n = 48; val across = 96
+        val med = FloatArray(n); val vary = FloatArray(n); val lights = FloatArray(n)
+        val vals = FloatArray(across * 3)
+        for (b in 0 until n) {
+            var k = 0
+            for (sub in 0..2) {
+                val f = (b + (sub + 0.5f) / 3f) / n
+                for (a in 0 until across) {
+                    val u = (a + 0.5f) / across
+                    val (x, y) = when (deg) {
+                        90 -> Pair((f * w).toInt(), (u * h).toInt())
+                        180 -> Pair(((1 - u) * w).toInt(), ((1 - f) * h).toInt())
+                        270 -> Pair(((1 - f) * w).toInt(), (u * h).toInt())
+                        else -> Pair((u * w).toInt(), (f * h).toInt())
+                    }
+                    vals[k++] = lum(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
+                }
+            }
+            val sorted = vals.copyOf(k).also { it.sort() }
+            val m = sorted[k / 2]
+            med[b] = m
+            var dev = 0f
+            for (i in 0 until k) dev += kotlin.math.abs(vals[i] - m)
+            vary[b] = dev / k / (m + 1e-4f)
+            lights[b] = vals.take(k).count { it > m * 3f + 0.02f }.toFloat() / k
+        }
+        // referência: o quarto de cima (onde normalmente está o céu)
+        val top = n / 4
+        val refMed = med.copyOfRange(0, top).sorted()[top / 2]
+        val refVary = vary.copyOfRange(0, top).sorted()[top / 2]
+        fun ground(b: Int) = med[b] < refMed * 0.55f || vary[b] > refVary * 3f + 0.05f || lights[b] > 0.04f
+        for (b in top until n - 1) {
+            if (ground(b) && ground(b + 1)) {
+                val f = ((b - 0.5f) / n).coerceIn(0.3f, 1f)
+                AppLog.i("astro", "horizonte automático: ${(f * 100).toInt()}% de céu")
+                return f
+            }
+        }
+        AppLog.i("astro", "horizonte automático: foto toda de céu")
+        return 1f
     }
 }
