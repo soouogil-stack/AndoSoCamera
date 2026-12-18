@@ -36,6 +36,10 @@ class SkyHour(
     var sunAlt = 0.0; var moonAlt = 0.0; var moonIllum = 0.0; var gcAlt = 0.0
     /** Nota do céu para astrofotografia (0..100). Só faz sentido à noite. */
     var astro = 0
+    /** Céu aberto (%) segundo cada modelo (europeu, americano, alemão); -1 = sem dado. */
+    var modelClear: IntArray? = null
+    /** Diferença entre o modelo mais otimista e o mais pessimista (pontos de céu aberto); -1 = sem comparação. */
+    var spread = -1
 }
 
 /**
@@ -63,10 +67,37 @@ object SkyForecast {
         val body = c.inputStream.bufferedReader().readText()
         c.disconnect()
         val place = Places.name(ctx, lat, lon, withHood = true)
+        val models = try { fetchModels(lat, lon) } catch (e: Exception) { AppLog.e("ceu", "comparação de modelos falhou", e); null }
         val j = JSONObject(body).put("_lat", lat).put("_lon", lon).put("_fetched", System.currentTimeMillis()).put("_place", place)
+        if (models != null) j.put("_models", models)
         cacheFile(ctx).writeText(j.toString())
         return parse(j)
     }
+
+    /** Modelos comparados: id no Open-Meteo e nome curto. */
+    val MODELS = listOf("ecmwf_ifs025" to "europeu", "gfs_seamless" to "americano", "icon_seamless" to "alemão")
+
+    /** Segunda consulta, só nuvens por camada, de três modelos separados (para saber se eles concordam). */
+    private fun fetchModels(lat: Double, lon: Double): JSONObject {
+        val url = String.format(Locale.US,
+            "https://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&timezone=auto&forecast_days=4&timeformat=unixtime" +
+                "&hourly=cloud_cover_low,cloud_cover_mid,cloud_cover_high&models=%s", lat, lon, MODELS.joinToString(",") { it.first })
+        val c = URL(url).openConnection() as HttpURLConnection
+        c.connectTimeout = 15_000; c.readTimeout = 20_000
+        c.setRequestProperty("User-Agent", "AndoSoCamera/2.9 (app pessoal)")
+        val code = c.responseCode
+        if (code != 200) { c.disconnect(); throw RuntimeException("modelos responderam HTTP $code") }
+        val body = c.inputStream.bufferedReader().readText()
+        c.disconnect()
+        val h = JSONObject(body).getJSONObject("hourly")
+        val found = MODELS.filter { h.has("cloud_cover_low_${it.first}") }.map { it.second }
+        AppLog.i("ceu", "modelos comparados: ${found.ifEmpty { listOf("nenhum") }.joinToString()}")
+        return h
+    }
+
+    /** Céu aberto (0..100) pelas três camadas; as baixas tapam mais. */
+    fun clearPct(low: Int, mid: Int, high: Int): Int =
+        (100 * (1 - low / 100.0) * (1 - 0.8 * mid / 100.0) * (1 - 0.5 * high / 100.0)).roundToInt().coerceIn(0, 100)
 
     fun cached(ctx: Context): Data? = try { cacheFile(ctx).takeIf { it.exists() }?.let { parse(JSONObject(it.readText())) } } catch (_: Exception) { null }
 
@@ -76,6 +107,14 @@ object SkyForecast {
         val t = h.getJSONArray("time")
         fun i(name: String, k: Int) = h.optJSONArray(name)?.optInt(k, 0) ?: 0
         fun d(name: String, k: Int) = h.optJSONArray(name)?.optDouble(k, 0.0) ?: 0.0
+        // comparação de modelos (pode não existir em previsões antigas ou se a consulta falhou)
+        val mh = j.optJSONObject("_models")
+        val mIndex = HashMap<Long, Int>()
+        mh?.optJSONArray("time")?.let { mt -> for (q in 0 until mt.length()) mIndex[mt.getLong(q) * 1000] = q }
+        fun mVal(name: String, q: Int): Int {
+            val a = mh?.optJSONArray(name) ?: return -1
+            return if (q >= a.length() || a.isNull(q)) -1 else a.optInt(q, -1)
+        }
         val out = ArrayList<SkyHour>()
         for (k in 0 until t.length()) {
             val ms = t.getLong(k) * 1000
@@ -87,6 +126,16 @@ object SkyForecast {
             sh.moonIllum = SkyMath.moonIllumination(ms).first
             sh.gcAlt = SkyMath.galacticCenterAlt(ms, lat, lon)
             sh.astro = astroScore(sh)
+            mIndex[ms]?.let { q ->
+                val arr = IntArray(MODELS.size) { m ->
+                    val id = MODELS[m].first
+                    val lo = mVal("cloud_cover_low_$id", q); val mi = mVal("cloud_cover_mid_$id", q); val hi = mVal("cloud_cover_high_$id", q)
+                    if (lo < 0 || mi < 0 || hi < 0) -1 else clearPct(lo, mi, hi)
+                }
+                val vals = arr.filter { it >= 0 } + clearPct(sh.low, sh.mid, sh.high)
+                sh.modelClear = arr
+                if (vals.size >= 3) sh.spread = vals.max() - vals.min()
+            }
             out += sh
         }
         return Data(lat, lon, j.optLong("_fetched"), out, j.optString("_place", ""))
@@ -95,14 +144,23 @@ object SkyForecast {
     /** Nota de 0 a 100: nuvens (as baixas pesam mais), Lua no céu, crepúsculo, umidade, chuva e névoa. */
     fun astroScore(h: SkyHour): Int {
         if (h.sunAlt > -12) return 0
-        val covered = 1 - (1 - h.low / 100.0) * (1 - 0.8 * h.mid / 100.0) * (1 - 0.5 * h.high / 100.0)
-        var s = 100 * (1 - covered)
+        var s = clearPct(h.low, h.mid, h.high).toDouble()
         if (h.moonAlt > 0) s *= 1 - 0.6 * h.moonIllum * min(1.0, (h.moonAlt + 5) / 25)
         if (h.sunAlt > -18) s *= 0.65
         if (h.humidity >= 95) s *= 0.8
         if (h.rainProb >= 40) s *= 0.6
         if (h.visibility in 1.0..9_999.0) s *= 0.8
         return s.roundToInt().coerceIn(0, 100)
+    }
+
+    /** Quanto dá para confiar nas horas dadas: pela maior discordância entre os modelos. null = sem comparação. */
+    fun confidence(hours: List<SkyHour>): String? {
+        val sp = hours.filter { it.spread >= 0 }.maxOfOrNull { it.spread } ?: return null
+        return when { sp <= 25 -> "confiável"; sp <= 50 -> "mais ou menos"; else -> "incerta" }
+    }
+
+    fun confidenceColor(c: String?) = when (c) {
+        "confiável" -> Color.rgb(52, 199, 89); "mais ou menos" -> Color.rgb(255, 184, 56); "incerta" -> Color.rgb(255, 90, 70); else -> Color.rgb(150, 150, 150)
     }
 
     fun label(score: Int) = when {
@@ -126,8 +184,9 @@ object SkyForecast {
         val best = night.maxByOrNull { it.astro } ?: return null
         val good = night.filter { it.astro >= 60 }
         val hf = SimpleDateFormat("HH'h'", Locale.US)
-        return if (good.isEmpty()) "Céu desta noite: ${label(best.astro).lowercase()} (melhor às ${hf.format(Date(best.time))}, nota ${best.astro})"
-        else "Céu desta noite: bom de ${hf.format(Date(good.first().time))} a ${hf.format(Date(good.last().time + 3600_000))} (melhor nota ${best.astro})"
+        val conf = confidence(night.filter { it.astro > 0 })?.let { ", previsão $it" } ?: ""
+        return (if (good.isEmpty()) "Céu desta noite: ${label(best.astro).lowercase()} (melhor às ${hf.format(Date(best.time))}, nota ${best.astro})"
+        else "Céu desta noite: bom de ${hf.format(Date(good.first().time))} a ${hf.format(Date(good.last().time + 3600_000))} (melhor nota ${best.astro})") + conf
     }
 }
 
@@ -351,6 +410,14 @@ class CeuActivity : Activity() {
         val to = night[b].time + 1800_000L
         val title = if (best.astro <= 0) "Céu ruim a noite toda" else "Melhor das ${hf.format(Date(from))} às ${hf.format(Date(to))}"
         c.addView(t(title, 17f, Color.WHITE, true))
+        // os modelos concordam? (olha as horas da janela; se o céu é ruim, a noite toda)
+        val win = if (best.astro <= 0) night else night.subList(a, b + 1)
+        val conf = SkyForecast.confidence(win)
+        if (conf != null) c.addView(t("● Previsão $conf" + when (conf) {
+            "confiável" -> ": os modelos concordam"
+            "incerta" -> ": os modelos discordam, olhe o céu antes de sair"
+            else -> ": os modelos discordam um pouco"
+        }, 13f, SkyForecast.confidenceColor(conf)))
         // por quê, em uma frase
         val why = mutableListOf<String>()
         if (ms != null && ms <= to && ms >= noon && best.moonAlt <= 0 && best.moonIllum > 0.3) why += "Depois que a Lua se põe."
@@ -380,6 +447,10 @@ class CeuActivity : Activity() {
             mw.joinToString(" e ") { "${hf.format(Date(it.first))}–${hf.format(Date(it.second))}" }, 12f, Color.rgb(190, 170, 255)))
         for (h in night) box.addView(t("${hh.format(Date(h.time))}  ·  nota ${h.astro}  ·  ${cloudWords(h)}" +
             (if (h.moonAlt > 0) " · Lua no céu" else "") + (if (h.humidity >= 95) " · névoa" else ""), 12f, 0xFFCCCCCC.toInt()))
+        best.modelClear?.let { mc ->
+            val parts = SkyForecast.MODELS.indices.filter { mc[it] >= 0 }.map { "${SkyForecast.MODELS[it].second} ${mc[it]}%" }
+            if (parts.isNotEmpty()) box.addView(t("Céu aberto às ${hh.format(Date(best.time))} por modelo: " + parts.joinToString(" · "), 12f, 0xFFAAAAAA.toInt()))
+        }
         into.addView(c)
     }
 

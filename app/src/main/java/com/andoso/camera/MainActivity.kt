@@ -888,7 +888,9 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             return
         }
         val hf = java.text.SimpleDateFormat("HH'h'", Locale.US)
-        val txt = android.text.SpannableString("  ${best.astro}  ${SkyForecast.label(best.astro)} · melhor às ${hf.format(java.util.Date(best.time))}")
+        val conf = SkyForecast.confidence(night.filter { it.astro > 0 })
+        val txt = android.text.SpannableString("  ${best.astro}  ${SkyForecast.label(best.astro)} · melhor às ${hf.format(java.util.Date(best.time))}" +
+            (if (conf == "incerta") " · incerta" else ""))
         txt.setSpan(android.text.style.BackgroundColorSpan(SkyForecast.color(best.astro)), 0, best.astro.toString().length + 4, 0)
         txt.setSpan(android.text.style.ForegroundColorSpan(Color.rgb(10, 14, 30)), 0, best.astro.toString().length + 4, 0)
         val bat = statusText.text?.toString()?.substringBefore(" · ")?.takeIf { it.isNotBlank() }
