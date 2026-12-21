@@ -1547,7 +1547,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     }
 
     private fun chooseTest() {
-        val items = arrayOf("Testar GPS (30 s)", "Testar mapa (download)", "Testar vídeo 3D (25 s)", "Teste de exposição", "Testar lentes")
+        val items = arrayOf("Testar GPS (30 s)", "Testar mapa (download)", "Testar vídeo 3D (25 s)", "Teste de exposição", "Testar lentes", "Teste da trava (exposição longa)")
         AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Testes")
             .setItems(items) { _, w ->
@@ -1568,6 +1568,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                     }
                     3 -> runExposureTest()
                     4 -> testLenses()
+                    5 -> runUnlockTest()
                 }
             }.show()
     }
@@ -1614,6 +1615,17 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         startActivity(Intent.createChooser(send, "Enviar relatório"))
         AppLog.clearCrashes(this)
         toast("Relatório salvo em Download/AndoSo/$name")
+    }
+
+    private fun runUnlockTest() {
+        if (kindFor(mode) == SessionKind.VIDEO) { toast("Mude para Auto (foto), Pro ou Astro e rode o teste de novo"); return }
+        toast("Teste da trava: ~20 s, deixe o celular parado")
+        Diagnostics.testUnlock(this, engine) { msg ->
+            runOnUiThread {
+                AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Teste da trava").setMessage(msg).setPositiveButton("OK", null).show()
+            }
+        }
     }
 
     private fun runExposureTest() {

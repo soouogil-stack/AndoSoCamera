@@ -31,6 +31,8 @@ object Diagnostics {
         sb.append("\n--- Lentes que o app montou ---\n")
         lenses.forEach { sb.append("${it.label}: câmera ${it.cameraId}, zoom ${it.zoomRatio}, ≈${it.equivFocal.toInt()} mm\n") }
 
+        sb.append("\n--- Modos do fabricante liberados (extensões) ---\n")
+        sb.append(try { extensionsReport(ctx) } catch (e: Exception) { "erro ${e.message}" }).append('\n')
         sb.append("\n--- Câmeras (Camera2) ---\n")
         val mgr = engine?.mgr ?: ctx.getSystemService(android.hardware.camera2.CameraManager::class.java)
         for (id in mgr.cameraIdList) {
@@ -173,6 +175,46 @@ object Diagnostics {
                 if (fixes == 0) append("Dica: teste ao ar livre; dentro de casa o GPS demora ou não acha.\n")
             })
         }, 30_000)
+    }
+
+    /**
+     * Modos do próprio fabricante que o Android deixa outros apps usarem (extensões de câmera, Android 12+):
+     * NOITE é o que interessa para estrelas — a Motorola faria a captura longa por dentro.
+     */
+    fun extensionsReport(ctx: Context): String {
+        if (Build.VERSION.SDK_INT < 31) return "Extensões de câmera: precisa de Android 12 ou mais novo."
+        val mgr = ctx.getSystemService(android.hardware.camera2.CameraManager::class.java)
+        val names = mapOf(0 to "AUTO", 1 to "RETOQUE", 2 to "DESFOQUE", 3 to "HDR", 4 to "NOITE")
+        val sb = StringBuilder()
+        var night = false
+        for (id in mgr.cameraIdList) {
+            try {
+                val ec = mgr.getCameraExtensionCharacteristics(id)
+                val list = ec.supportedExtensions
+                if (4 in list) night = true
+                val sizes = if (4 in list) try {
+                    ec.getExtensionSupportedSizes(4, ImageFormat.JPEG).maxByOrNull { it.width * it.height }?.let { " (NOITE até ${it.width}x${it.height})" } ?: ""
+                } catch (_: Exception) { "" } else ""
+                sb.append("Câmera $id: ${if (list.isEmpty()) "nenhuma" else list.joinToString { names[it] ?: "#$it" }}$sizes\n")
+            } catch (e: Exception) {
+                sb.append("Câmera $id: erro ${e.javaClass.simpleName}\n")
+            }
+        }
+        sb.append(if (night) "→ O modo NOITE da Motorola está liberado para o nosso app ✔" else "→ Modo NOITE não está liberado para apps de fora")
+        return sb.toString()
+    }
+
+    /** Teste da trava: extensões + pedir 1 s, 4 s e 10 s mesmo com o máximo anunciado de 1/3 s. */
+    fun testUnlock(ctx: Context, engine: CameraEngine, done: (String) -> Unit) {
+        val ext = extensionsReport(ctx)
+        AppLog.i("teste", "extensões: " + ext.replace('\n', ' '))
+        val iso = engine.caps?.minIso?.coerceAtLeast(100) ?: 100
+        engine.probeLongExposure(listOf(1_000_000_000L, 4_000_000_000L, 10_000_000_000L), iso) { probe ->
+            val any = probe.contains("OBEDECEU")
+            done("1) MODO NOITE DO SISTEMA\n$ext\n\n2) PEDIR MAIS QUE 1/3 s\n$probe\n\n" +
+                if (any) "RESULTADO: a trava NÃO segura pedidos maiores — dá para usar quadros longos no Astro!"
+                else "RESULTADO: a câmera segura o limite para apps de fora.")
+        }
     }
 
     /** Teste: pede a exposição máxima e mede quanto tempo o sensor levou de verdade. */

@@ -770,6 +770,72 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
 
     fun cancelJob() { cancelRequested = true }
 
+    /**
+     * Teste da trava: pede exposições MAIORES que o máximo anunciado (sem limitar ao que a câmera diz aceitar)
+     * e confere o que o sensor fez: o tempo que ele informa no resultado e quanto a foto demorou de verdade.
+     */
+    fun probeLongExposure(asks: List<Long>, iso: Int, done: (String) -> Unit) {
+        camHandler.post {
+            val s = session; val d = device; val jr = jpegReader
+            if (s == null || d == null || jr == null) { done("Câmera não está pronta (abra Auto, Pro ou Astro)."); return@post }
+            busy = true; cancelRequested = false
+            try { s.stopRepeating() } catch (_: Exception) {}
+            val out = StringBuilder()
+            var i = 0
+            fun finish() { jpegSink = null; busy = false; startPreview(); done(out.toString().trim()) }
+            fun next() {
+                if (i >= asks.size || cancelRequested) { finish(); return }
+                val idx = i
+                val ask = asks[idx]
+                var res: TotalCaptureResult? = null
+                var tookJpeg = -1L
+                var closed = false
+                val t0 = SystemClock.elapsedRealtime()
+                fun close(line: String) {
+                    if (closed) return
+                    closed = true
+                    out.append(line).append('\n')
+                    AppLog.i("teste", line)
+                    jpegSink = null
+                    i = idx + 1
+                    camHandler.postDelayed({ next() }, 400)
+                }
+                fun check() {
+                    val r = res ?: return
+                    if (tookJpeg < 0) return
+                    val got = r.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L
+                    val fd = r.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L
+                    val obeyed = got >= ask * 0.8 || tookJpeg >= ask / 1_000_000 * 0.8
+                    close("Pedi ${Fmt.shutter(ask)}: o sensor diz ${Fmt.shutter(got)} (quadro ${Fmt.shutter(fd)}), a foto levou " +
+                        "${"%.1f".format(java.util.Locale.US, tookJpeg / 1000.0)} s → " + if (obeyed) "OBEDECEU ✔" else "CORTOU")
+                }
+                jpegSink = { _, _ -> tookJpeg = SystemClock.elapsedRealtime() - t0; camHandler.post { check() } }
+                val b = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+                b.addTarget(jr.surface)
+                b.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ask)
+                b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+                b.set(CaptureRequest.SENSOR_FRAME_DURATION, ask)
+                b.set(CaptureRequest.JPEG_QUALITY, 80.toByte())
+                camHandler.postDelayed({ close("Pedi ${Fmt.shutter(ask)}: sem resposta em ${(ask / 1_000_000_000L) + 15} s → TRAVOU/RECUSOU") },
+                    ask / 1_000_000 + 15_000)
+                try {
+                    s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(ss: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
+                            res = result; camHandler.post { check() }
+                        }
+                        override fun onCaptureFailed(ss: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
+                            camHandler.post { close("Pedi ${Fmt.shutter(ask)}: a câmera recusou (falha ${f.reason}) → RECUSOU") }
+                        }
+                    }, camHandler)
+                } catch (e: Exception) {
+                    close("Pedi ${Fmt.shutter(ask)}: erro ${e.javaClass.simpleName}: ${e.message} → RECUSOU")
+                }
+            }
+            next()
+        }
+    }
+
     // ------------------------------------------------------------------ fluxo contínuo (Astro rápido)
 
     /**
