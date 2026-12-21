@@ -817,8 +817,8 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
                 b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION, ask)
                 b.set(CaptureRequest.JPEG_QUALITY, 80.toByte())
-                camHandler.postDelayed({ close("Pedi ${Fmt.shutter(ask)}: sem resposta em ${(ask / 1_000_000_000L) + 15} s → TRAVOU/RECUSOU") },
-                    ask / 1_000_000 + 15_000)
+                camHandler.postDelayed({ close("Pedi ${Fmt.shutter(ask)}: sem resposta em ${(ask / 1_000_000_000L) * 2 + 15} s → TRAVOU/RECUSOU") },
+                    ask / 1_000_000 * 2 + 15_000)
                 try {
                     s.capture(b.build(), object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(ss: CameraCaptureSession, r: CaptureRequest, result: TotalCaptureResult) {
@@ -866,6 +866,11 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
             session = null
             createSession()
         }
+    }
+
+    /** Para o fluxo mesmo que nenhum quadro chegue (a câmera travou numa exposição longa). */
+    fun abortStream() {
+        camHandler.post { cancelRequested = true; finishStream() }
     }
 
     private fun startStreamRepeating() {

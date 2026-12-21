@@ -204,16 +204,17 @@ object Diagnostics {
         return sb.toString()
     }
 
-    /** Teste da trava: extensões + pedir 1 s, 4 s e 10 s mesmo com o máximo anunciado de 1/3 s. */
+    /** Teste da trava: extensões + pedir 1 s a 32 s mesmo com o máximo anunciado de 1/3 s; o resultado liga/desliga a exposição longa. */
     fun testUnlock(ctx: Context, engine: CameraEngine, done: (String) -> Unit) {
         val ext = extensionsReport(ctx)
         AppLog.i("teste", "extensões: " + ext.replace('\n', ' '))
         val iso = engine.caps?.minIso?.coerceAtLeast(100) ?: 100
-        engine.probeLongExposure(listOf(1_000_000_000L, 4_000_000_000L, 10_000_000_000L), iso) { probe ->
-            val any = probe.contains("OBEDECEU")
-            done("1) MODO NOITE DO SISTEMA\n$ext\n\n2) PEDIR MAIS QUE 1/3 s\n$probe\n\n" +
-                if (any) "RESULTADO: a trava NÃO segura pedidos maiores — dá para usar quadros longos no Astro!"
-                else "RESULTADO: a câmera segura o limite para apps de fora.")
+        engine.probeLongExposure(listOf(1_000_000_000L, 4_000_000_000L, 10_000_000_000L, 20_000_000_000L, 32_000_000_000L), iso) { probe ->
+            val any = probe.lines().any { it.contains("OBEDECEU") && !it.startsWith("Pedi 1\"") }
+            LongExp.set(ctx, any)
+            done("1) MODO NOITE DO SISTEMA\n$ext\n\n2) PEDIR MAIS QUE O ANUNCIADO\n$probe\n\n" +
+                if (any) "RESULTADO: exposição longa LIGADA no app (Astro com quadros longos)."
+                else "RESULTADO: a câmera segura o limite — o Astro volta para quadros de 1/3 s.")
         }
     }
 

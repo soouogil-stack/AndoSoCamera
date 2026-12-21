@@ -43,12 +43,19 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
     val isoRange: Range<Int>? = ch.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
     private val maxFrameDuration: Long = ch.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: 0L
 
-    /** Maior exposição que o app pode pedir (o limite real que a Motorola libera). */
-    val maxExposureNs: Long
+    /** O que a câmera ANUNCIA como exposição máxima (no Edge 60 Pro: 1/3 s). */
+    val advertisedMaxNs: Long
         get() {
             val e = exposureRange?.upper ?: 33_000_000L
             return if (maxFrameDuration > 0) min(e, maxFrameDuration) else e
         }
+
+    /**
+     * Maior exposição que o app pede de verdade. O Edge 60 Pro anuncia 1/3 s mas obedece pedidos maiores
+     * (Teste da trava, dez/2026): com a exposição longa liberada, vai até 32 s como o modo Pro da Motorola.
+     */
+    val maxExposureNs: Long
+        get() = if (LongExp.unlocked && advertisedMaxNs < LongExp.MAX_NS) LongExp.MAX_NS else advertisedMaxNs
     val minExposureNs: Long get() = exposureRange?.lower ?: 100_000L
     val minIso: Int get() = isoRange?.lower ?: 100
     val maxIso: Int get() = isoRange?.upper ?: 3200
@@ -153,7 +160,7 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
         val z = zoomRange?.let { "%.1fx–%.0fx".format(it.lower, it.upper) } ?: "—"
         return buildString {
             append("Câmera $id · Camera2 $lvl\n")
-            append("Exposição máx.: ${Fmt.shutter(maxExposureNs)} · ISO ${minIso}–${maxIso}\n")
+            append("Exposição máx.: ${Fmt.shutter(maxExposureNs)}${if (maxExposureNs != advertisedMaxNs) " (anunciado ${Fmt.shutter(advertisedMaxNs)}, trava liberada)" else ""} · ISO ${minIso}–${maxIso}\n")
             append("RAW: ${if (raw) "sim" else "não"} · OIS: ${if (hasOis) "sim" else "não"} · Zoom: $z\n")
             append("Foto: ${jpegSize().width}×${jpegSize().height} · Focal ${"%.1f".format(focalLengths.first())} mm (≈${equivFocal().toInt()} mm)")
         }
@@ -241,5 +248,24 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
             val s = if (r < 1f) "%.1f".format(r) else "%.0f".format(r)
             return s.replace(',', '.') + "x"
         }
+    }
+}
+
+
+/** Exposição longa além do anunciado (o Edge 60 Pro obedece até 32 s; o Teste da trava confirma ou desliga). */
+object LongExp {
+    const val MAX_NS = 32_000_000_000L
+    @Volatile var unlocked = false
+        private set
+
+    fun load(ctx: android.content.Context) {
+        unlocked = ctx.getSharedPreferences("ando", android.content.Context.MODE_PRIVATE)
+            .getBoolean("exp_unlocked", android.os.Build.DEVICE == "cybert")
+    }
+
+    fun set(ctx: android.content.Context, v: Boolean) {
+        if (unlocked != v) AppLog.i("exposição", if (v) "exposição longa LIGADA (até 32 s)" else "exposição longa DESLIGADA (volta a 1/3 s)")
+        unlocked = v
+        ctx.getSharedPreferences("ando", android.content.Context.MODE_PRIVATE).edit().putBoolean("exp_unlocked", v).apply()
     }
 }

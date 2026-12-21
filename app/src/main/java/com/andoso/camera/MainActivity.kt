@@ -88,7 +88,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private var modeCustom = false
     /** Para qual modo/tipo/lugar/câmera a receita já foi ajustada. */
     private var recipeKey: String? = null
-    private fun recipeKeyNow(c: Caps?) = c?.let { "${mode.name}/${settings.astroSub.name}/${settings.skyPlace.name}/${it.id}" }
+    private fun recipeKeyNow(c: Caps?) = c?.let { "${mode.name}/${settings.astroSub.name}/${settings.skyPlace.name}/${it.id}/${LongExp.unlocked}" }
     private lateinit var panelCard: LinearLayout
     private lateinit var modeScroll: HorizontalScrollView
     private lateinit var topIcons: LinearLayout
@@ -124,11 +124,13 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         AppLog.init(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         prefs = getSharedPreferences("ando", Context.MODE_PRIVATE)
+        LongExp.load(this)
         loadPrefs()
-        if (prefs.getInt("recipe_ver", 0) < 3) {
+        if (prefs.getInt("recipe_ver", 0) < 4) {
+            // receitas do Astro mudaram (quadros longos): esquece ajustes antigos
             val e = prefs.edit()
             for (k in prefs.all.keys) if (k.startsWith("rc_")) e.remove(k)
-            e.putInt("recipe_ver", 3).apply()
+            e.putInt("recipe_ver", 4).apply()
         }
         prepareModeSettings()
         engine = CameraEngine(this, settings, this)
@@ -1172,7 +1174,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     private fun updateAstroTotal() {
         val c = engine.caps
-        val fast = c != null && settings.astroFast && settings.astroSub != AstroSub.TIMELAPSE && c.maxExposureNs < 2_000_000_000L
+        val fast = c != null && settings.astroFast && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.RASTRO)
         val expS = (if (c != null) minOf(settings.astroExposureNs, c.maxExposureNs) else settings.astroExposureNs) / 1e9
         val per = if (fast) expS else expS + settings.astroGapSec + 0.3 // + tempo de gravar cada foto
         val total = (per * settings.astroFrames).toLong()
@@ -1237,6 +1239,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     private fun onShutter() {
         if (engine.busy) { engine.cancelJob(); toast("Parando depois da foto atual…"); return }
         if (kindFor(mode) == SessionKind.VIDEO) { engine.toggleRecording(); return }
+        // a exposição longa pode ter sido ligada/desligada (Teste da trava ou câmera recusou): reaplica a receita
+        if (mode == Mode.ASTRO && !modeCustom && recipeKey != recipeKeyNow(engine.caps)) buildPanel()
         withTimer {
             when {
                 mode == Mode.ASTRO && settings.astroSub == AstroSub.METEOROS -> startJob {
@@ -1254,7 +1258,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     /** Fluxo contínuo vale a pena quando a exposição por foto é curta (Edge 60 Pro: 1/3 s). */
     private fun useFastAstro(): Boolean {
         val c = engine.caps ?: return false
-        return settings.astroFast && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.RASTRO) && c.maxExposureNs < 2_000_000_000L
+        return settings.astroFast && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.RASTRO)
     }
 
     private fun startJob(block: () -> Unit) {
@@ -1619,7 +1623,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     private fun runUnlockTest() {
         if (kindFor(mode) == SessionKind.VIDEO) { toast("Mude para Auto (foto), Pro ou Astro e rode o teste de novo"); return }
-        toast("Teste da trava: ~20 s, deixe o celular parado")
+        toast("Teste da trava: ~2 min (fotos de 1 s a 32 s), deixe o celular parado")
         Diagnostics.testUnlock(this, engine) { msg ->
             runOnUiThread {
                 AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)

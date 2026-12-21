@@ -72,9 +72,10 @@ object Recipes {
         s.timerSec = 3                      // o toque no botão não treme a primeira foto
         s.meteorMinutes = 60; s.meteorSens = 1
         when (s.astroSub) {
-            // Cidade: fotos curtas e muitas, senão o céu laranja estoura. Escuro: até ~20 s na lente principal.
-            AstroSub.CEU -> if (city) set(s, 3, 800, 100) else set(s, 15, 1600, 30)
-            AstroSub.RASTRO -> if (city) set(s, 6, 400, 300) else set(s, 20, 800, 240)
+            // Quadros longos (a trava de 1/3 s não segura): na lente principal as estrelas ficam pontuais até ~22 s.
+            // Cidade: 10 s a ISO 800, 24 quadros (4 min). Escuro: 15 s a ISO 1600, 36 quadros (9 min).
+            AstroSub.CEU -> if (city) set(s, 10, 800, 24) else set(s, 15, 1600, 36)
+            AstroSub.RASTRO -> if (city) set(s, 10, 400, 180) else set(s, 20, 800, 120)
             AstroSub.TIMELAPSE -> if (city) set(s, 4, 800, 240) else set(s, 15, 1600, 240)
             AstroSub.METEOROS -> if (city) set(s, 4, 800, s.astroFrames) else set(s, 10, 1600, s.astroFrames)
         }

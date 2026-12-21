@@ -172,6 +172,23 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
         val rawCurrent = AtomicReference<RawSub?>(null)
         var rawStacker: RawStacker? = null
         var rawChan: IntArray? = null
+        // vigia: se a câmera parar de mandar quadros (exposição longa recusada), encerra e volta para 1/3 s
+        val longFrames = s.astroExposureNs > c.advertisedMaxNs
+        val lastFrameAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        val stalled = java.util.concurrent.atomic.AtomicBoolean(false)
+        if (longFrames) Thread {
+            val limit = (expS * 2.5 * 1000).toLong() + 20_000
+            while (!finished.get()) {
+                try { Thread.sleep(1000) } catch (_: InterruptedException) { break }
+                if (!finished.get() && System.currentTimeMillis() - lastFrameAt.get() > limit) {
+                    stalled.set(true)
+                    AppLog.i("astro", "a câmera parou de mandar quadros de ${Fmt.shutter(s.astroExposureNs)} (${limit / 1000} s sem nada)")
+                    engine.abortStream()
+                    break
+                }
+            }
+        }.start()
         AppLog.i("astro", "rápido${if (wantRaw) " RAW" else ""}: ${sub.title} · $n quadros de ${Fmt.shutter(s.astroExposureNs)} · ISO ${s.astroIso} · " +
             "$perSub quadros por sub-pilha · ${ys.width}x${ys.height}/$sample · dark ${if (dark != null) "sim" else "não"}")
 
@@ -223,6 +240,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
             raw = wantRaw,
             frames = n,
             onImage = { img ->
+                lastFrameAt.set(System.currentTimeMillis())
                 if (img.format == android.graphics.ImageFormat.RAW_SENSOR) {
                     if (rawChan == null) {
                         rawChan = RawStacker(c.ch, null, exif, s.horizonForStack).chanAt
@@ -237,7 +255,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                     r.add(img, rawChan!!)
                     val f = frames.incrementAndGet()
                     if (r.count >= perSub) { rawCurrent.set(null); submitRaw(r) }
-                    if (f % 3 == 0) ui.progress("RAW · quadros $f/$n · ${Fmt.seconds((System.currentTimeMillis() - t0) / 1000)} · sub-pilhas ${subs.get()}" +
+                    if (f % 3 == 0 || expS >= 2) ui.progress("RAW · quadros $f/$n · ${Fmt.seconds((System.currentTimeMillis() - t0) / 1000)} · sub-pilhas ${subs.get()}" +
                         (if (dropped.get() > 0) " · ${dropped.get()} descartados" else ""))
                     return@startStream
                 }
@@ -250,10 +268,23 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                 a.add(img)
                 val f = frames.incrementAndGet()
                 if (a.count >= perSub) { current.set(null); submit(a) }
-                if (f % 3 == 0) ui.progress("Quadros $f/$n · ${Fmt.seconds((System.currentTimeMillis() - t0) / 1000)} · sub-pilhas ${subs.get()}" +
+                if (f % 3 == 0 || expS >= 2) ui.progress("Quadros $f/$n · ${Fmt.seconds((System.currentTimeMillis() - t0) / 1000)} · sub-pilhas ${subs.get()}" +
                     (if (dropped.get() > 0) " · ${dropped.get()} descartados (processamento atrasado)" else ""))
             },
             onFinish = { count, cancelled ->
+                finished.set(true)
+                if (stalled.get()) {
+                    LongExp.set(ctx, false)
+                    if (count < 3) {
+                        engine.proc.execute {
+                            ui.done(null, "A câmera não aceitou quadros longos em sequência. Voltei o Astro para quadros de 1/3 s: " +
+                                "toque no botão de novo. (Para tentar de novo os longos: Diagnóstico → Testes → Teste da trava.)")
+                        }
+                        current.getAndSet(null)?.let { it.reset(); pool.offer(it) }
+                        rawCurrent.getAndSet(null)?.let { it.reset(); rawPool.offer(it) }
+                        return@startStream
+                    }
+                }
                 current.getAndSet(null)?.let { a -> if (a.count >= maxOf(2, perSub / 2)) submit(a) else { a.reset(); pool.offer(a) } }
                 rawCurrent.getAndSet(null)?.let { r -> if (r.count >= maxOf(2, perSub / 2)) submitRaw(r) else { r.reset(); rawPool.offer(r) } }
                 engine.proc.execute {
