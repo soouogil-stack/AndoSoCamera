@@ -267,19 +267,73 @@ class RawStacker(
     }
 
     /** Estrelas numa versão 8 bits realçada (só para achar e alinhar). */
+    private var lumBuf: FloatArray? = null
+
+    /**
+     * Estrelas pelo fundo LOCAL (blocos de 32 px): no céu da cidade o brilho muda muito de um canto ao outro,
+     * e um limite único para a foto toda (o jeito antigo) ficava acima de todas as estrelas.
+     * Estrela = pico acima de fundo + 5σ do próprio bloco, com vizinhos também acesos (pixel quente sozinho não conta).
+     */
     private fun detectStars(l: FloatArray): List<Star> {
-        val d = det!!
-        val hist = IntArray(4096)
-        var i = 0
-        while (i < w * h) { val k = i * 3; hist[(lum(l, k) * 4095f).toInt().coerceIn(0, 4095)]++; i += 7 }
-        val tot = (w * h + 6) / 7
-        val p999 = max(1e-4f, Finishing.percentileOf(hist, tot, 0.999f) / 4095f)
-        for (p in 0 until w * h) {
-            val v = sqrt((lum(l, p * 3) / p999).coerceIn(0f, 4f) / 4f)
-            val g = (v * 255f).toInt().coerceIn(0, 255)
-            d[p] = ImageOps.rgb(g, g, g)
+        val sk = sky!!
+        val L = lumBuf?.takeIf { it.size == w * h } ?: FloatArray(w * h).also { lumBuf = it }
+        for (p in 0 until w * h) L[p] = lum(l, p * 3)
+        val B = 32
+        val bw = (w + B - 1) / B; val bh = (h + B - 1) / B
+        val bgB = FloatArray(bw * bh) { -1f }; val sdB = FloatArray(bw * bh) { -1f }
+        val tmp = FloatArray((B / 2) * (B / 2))
+        for (by in 0 until bh) for (bx in 0 until bw) {
+            var n = 0
+            var y = by * B
+            while (y < min(h, by * B + B)) {
+                var x = bx * B
+                while (x < min(w, bx * B + B)) { if (sk.isSky(x, y)) tmp[n++] = L[y * w + x]; x += 2 }
+                y += 2
+            }
+            if (n < 32) continue
+            val v = tmp.copyOf(n); v.sort()
+            val med = v[n / 2]
+            for (i in 0 until n) v[i] = kotlin.math.abs(v[i] - med)
+            v.sort()
+            bgB[by * bw + bx] = med; sdB[by * bw + bx] = max(1e-6f, 1.4826f * v[n / 2])
         }
-        return StarDetect.detect(d, w, h, sky!!)
+        if (bgB.none { it >= 0f }) return emptyList()
+        val out = ArrayList<Star>()
+        val border = 6
+        for (y in border until h - border) {
+            val by = y / B
+            for (x in border until w - border) {
+                val k = by * bw + x / B
+                val bg = bgB[k]; if (bg < 0f) continue
+                val sd = sdB[k]
+                val p = y * w + x
+                val v = L[p]
+                if (v < bg + 5f * sd) continue
+                // pico local 3x3
+                var isMax = true; var lit = 0
+                for (dy in -1..1) for (dx in -1..1) {
+                    if (dx == 0 && dy == 0) continue
+                    val nv = L[p + dy * w + dx]
+                    if (nv > v || nv == v && (dy < 0 || dy == 0 && dx < 0)) isMax = false
+                    if (nv > bg + 2f * sd) lit++
+                }
+                if (!isMax || lit < 2) continue
+                if (!sk.isSky(x, y)) continue
+                var sw = 0.0; var swx = 0.0; var swy = 0.0
+                for (yy in y - 2..y + 2) for (xx in x - 2..x + 2) {
+                    val wv = L[yy * w + xx] - bg
+                    if (wv > 0) { sw += wv; swx += wv * xx; swy += wv * yy }
+                }
+                if (sw > 0) out += Star((swx / sw).toFloat(), (swy / sw).toFloat(), (sw / sd).toFloat())
+            }
+        }
+        out.sortByDescending { it.flux }
+        val res = ArrayList<Star>()
+        for (st in out) {
+            if (res.size >= 45) break
+            if (res.none { kotlin.math.abs(it.x - st.x) < 6 && kotlin.math.abs(it.y - st.y) < 6 }) res += st
+        }
+        return res
     }
 
     private fun lum(l: FloatArray, k: Int) = (l[k] + 2f * l[k + 1] + l[k + 2]) / 4f
