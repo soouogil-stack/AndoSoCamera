@@ -98,20 +98,21 @@ class SkyRegion(w: Int, h: Int, exifOrientation: Int, horizon: Float) {
 
     fun isSky(x: Int, y: Int): Boolean = if (byRow) sky[y] else sky[x]
 
-    /** 1 no céu, 0 no chão, e uma transição suave de ~4% na linha do horizonte (sem emenda na foto). */
+    /**
+     * 1 no céu, 0 no chão. A transição (~6% da altura) fica toda do lado do chão: o céu logo acima dos telhados,
+     * que é claro na cidade, recebe o tratamento de céu inteiro (antes virava uma faixa cinza reta).
+     */
     private val weights: FloatArray = run {
         val n = sky.size
-        val band = max(2, (n * 0.04f).toInt())
+        val band = max(2, (n * 0.06f).toInt())
         // posição do horizonte em índice (primeira troca céu/chão)
         var edge = -1
         for (i in 1 until n) if (sky[i] != sky[i - 1]) { edge = i; break }
         FloatArray(n) { i ->
-            if (edge < 0) (if (sky[i]) 1f else 0f) else {
-                val inSkySide = sky[(edge - 1).coerceAtLeast(0)]
-                val d = (i - edge).toFloat() / band          // >0 do lado de baixo do índice
-                val t = (0.5f - d).coerceIn(0f, 1f)          // 1 antes da troca, 0 depois
-                val sm = t * t * (3 - 2 * t)
-                if (inSkySide) sm else 1f - sm
+            if (sky[i]) 1f else if (edge < 0) 0f else {
+                val dist = if (i >= edge) i - edge else edge - 1 - i   // quantos pixels dentro do chão
+                val t = ((dist + 1).toFloat() / band).coerceIn(0f, 1f)
+                1f - t * t * (3 - 2 * t)
             }
         }
     }
