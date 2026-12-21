@@ -176,14 +176,22 @@ class RawStacker(
             if (t != null) { lastGood = t; lastGoodMin = minutes }
             else lastGood?.let { g ->
                 val ratio = minutes / lastGoodMin
-                if (lastGoodMin > 0.1 && ratio <= 3.0) { t = Rigid(g.theta * ratio, g.tx * ratio, g.ty * ratio, 0); predicted = true }
+                if (lastGoodMin > 0.1 && ratio <= 6.0) { t = Rigid(g.theta * ratio, g.tx * ratio, g.ty * ratio, 0); predicted = true }
+            }
+            // sem medida e sem previsão: nos primeiros ~12 s as estrelas quase não andam (soma sem alinhar);
+            // depois disso somar sem alinhar vira risco, então a sub-pilha fica de fora
+            if (t == null && minutes > 0.2) {
+                rejected++
+                lastInfo = (if (est != null) "alinhamento impossível (nuvem?)" else "poucas estrelas (nuvem?)") + ", deixada de fora para não riscar"
+                AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
+                return true
             }
             accumulate(l, t)
             added++
             lastInfo = if (predicted) "nuvem: seguiu o movimento do céu medido antes"
                 else if (t != null) "alinhada · ${t.inliers} estrelas · giro ${"%.2f".format(Math.toDegrees(t.theta))}°"
-                else if (est != null) "alinhamento estranho (nuvem?), somada sem alinhar"
-                else "poucas estrelas, somada sem alinhar"
+                else if (est != null) "alinhamento estranho (nuvem?), somada sem alinhar (início)"
+                else "poucas estrelas, somada sem alinhar (início)"
         }
         AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
         return true
@@ -360,7 +368,8 @@ class RawStacker(
         val scale = 3600f / topLin
         val hi = IntArray(w * h * 3)
         for (q in 0 until w * h * 3) hi[q] = (m[q] * scale).roundToInt().coerceIn(0, 4080)
-        if (lightPollution) Finishing.removeGradient(hi, w, h, sk)
+        // sempre: além da luz da cidade, a lente escurece cada cor de um jeito nas bordas (roxo no meio, verde nas bordas)
+        Finishing.removeGradient(hi, w, h, sk)
         for (q in 0 until w * h * 3) m[q] = hi[q] / 4080f
         // 2) cor do fundo neutra: cada canal tem o fundo do céu levado à média dos três (some o laranja/lilás)
         val bins = 4096

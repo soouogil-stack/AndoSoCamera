@@ -405,9 +405,13 @@ class CeuActivity : Activity() {
         val moonX = SkyMath.crossings(noon, end, 120_000, 0.0) { SkyMath.moonAlt(it, d.lat, d.lon) }
         val mr = moonX.firstOrNull { it.second }?.first; val ms = moonX.firstOrNull { !it.second }?.first
         var from = night[a].time - 1800_000L
-        // a Lua se põe no meio da janela: começa depois que ela some
-        if (ms != null && ms in from..night[b].time && night[a].moonAlt > 0) from = maxOf(from, ms + 300_000L)
-        val to = night[b].time + 1800_000L
+        var to = night[b].time + 1800_000L
+        // a Lua se põe dentro da janela: começa depois que ela some (e a janela não fica curta demais)
+        val moonSetsInside = ms != null && ms in from..to && night[a].moonAlt > 0
+        if (moonSetsInside) {
+            from = maxOf(from, ms!! + 300_000L)
+            to = maxOf(to, minOf(from + 45 * 60_000L, night.last().time + 1800_000L))
+        }
         val title = if (best.astro <= 0) "Céu ruim a noite toda" else "Melhor das ${hf.format(Date(from))} às ${hf.format(Date(to))}"
         c.addView(t(title, 17f, Color.WHITE, true))
         // os modelos concordam? (olha as horas da janela; se o céu é ruim, a noite toda)
@@ -420,7 +424,7 @@ class CeuActivity : Activity() {
         }, 13f, SkyForecast.confidenceColor(conf)))
         // por quê, em uma frase
         val why = mutableListOf<String>()
-        if (ms != null && ms <= to && ms >= noon && best.moonAlt <= 0 && best.moonIllum > 0.3) why += "Depois que a Lua se põe."
+        if (moonSetsInside || ms != null && ms <= to && ms >= noon && best.moonAlt <= 0 && best.moonIllum > 0.3) why += "Depois que a Lua se põe."
         else if (best.moonAlt > 0 && best.moonIllum > 0.5) why += "Lua forte no céu."
         why += when (cloudWords(best)) {
             "véu fino" -> "Véu fino de nuvens altas: só as estrelas brilhantes."

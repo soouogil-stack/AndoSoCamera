@@ -211,7 +211,8 @@ object StarAlign {
      */
     fun plausible(t: Rigid, w: Int, h: Int, minutes: Double): Boolean {
         if (t.inliers in 1..3) return false
-        val maxRot = Math.toRadians(0.5 + 0.3 * minutes)
+        // o céu gira no máximo 0,25°/min (15° por hora): folga pequena para tremida, nada além disso
+        val maxRot = Math.toRadians(0.08 + 0.32 * minutes)
         if (kotlin.math.abs(t.theta) > maxRot) return false
         // quanto o centro da foto anda com essa transformação
         val cx = w / 2.0; val cy = h / 2.0
@@ -386,6 +387,7 @@ object HorizonAuto {
         val n = 48; val across = 96
         val med = FloatArray(n); val vary = FloatArray(n); val lights = FloatArray(n)
         val vals = FloatArray(across * 3)
+        val allVals = Array(n) { FloatArray(across * 3) }
         for (b in 0 until n) {
             var k = 0
             for (sub in 0..2) {
@@ -401,6 +403,7 @@ object HorizonAuto {
                     vals[k++] = lum(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1))
                 }
             }
+            vals.copyInto(allVals[b], 0, 0, k)
             val sorted = vals.copyOf(k).also { it.sort() }
             val m = sorted[k / 2]
             med[b] = m
@@ -414,8 +417,31 @@ object HorizonAuto {
         val refMed = med.copyOfRange(0, top).sorted()[top / 2]
         val refVary = vary.copyOfRange(0, top).sorted()[top / 2]
         fun ground(b: Int) = med[b] < refMed * 0.55f || vary[b] > refVary * 3f + 0.05f || lights[b] > 0.04f
+        // mesma regra em cada terço da largura: o corte só vale se o chão começar na mesma altura nos três
+        // (telhado ou morro inclinado não é horizonte: aí a foto toda fica como céu, sem linha reta)
+        fun thirdStart(t: Int): Int {
+            val a0 = t * across / 3; val a1 = (t + 1) * across / 3
+            val tm = FloatArray(n); val tv = FloatArray(n); val tl = FloatArray(n)
+            val buf = ArrayList<Float>()
+            for (b in 0 until n) {
+                buf.clear()
+                for (sub in 0..2) for (a in a0 until a1) buf += allVals[b][sub * across + a]
+                val so = buf.sorted(); val m = so[so.size / 2]
+                tm[b] = m
+                tv[b] = buf.sumOf { kotlin.math.abs(it - m).toDouble() }.toFloat() / buf.size / (m + 1e-4f)
+                tl[b] = buf.count { it > m * 3f + 0.02f }.toFloat() / buf.size
+            }
+            fun g(b: Int) = tm[b] < refMed * 0.55f || tv[b] > refVary * 3f + 0.05f || tl[b] > 0.04f
+            for (b in top until n - 1) if (g(b) && g(b + 1)) return b
+            return n
+        }
         for (b in top until n - 1) {
             if (ground(b) && ground(b + 1)) {
+                val starts = (0..2).map { thirdStart(it) }
+                if (starts.max() - starts.min() > 3) {
+                    AppLog.i("astro", "horizonte automático: borda inclinada (${starts.joinToString { "${it * 100 / n}%" }}), foto toda de céu")
+                    return 1f
+                }
                 val f = ((b - 0.5f) / n).coerceIn(0.3f, 1f)
                 AppLog.i("astro", "horizonte automático: ${(f * 100).toInt()}% de céu")
                 return f
