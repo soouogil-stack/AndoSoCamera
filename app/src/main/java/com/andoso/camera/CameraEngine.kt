@@ -829,6 +829,8 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
                 b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ask)
                 b.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
                 b.set(CaptureRequest.SENSOR_FRAME_DURATION, ask)
+                // igual ao Astro: sem redução de ruído do celular (com ela, cada foto longa ganha uma "foto escura" e leva o dobro)
+                b.set(CaptureRequest.NOISE_REDUCTION_MODE, CameraMetadata.NOISE_REDUCTION_MODE_OFF)
                 b.set(CaptureRequest.JPEG_QUALITY, 80.toByte())
                 camHandler.postDelayed({ close("Pedi ${Fmt.shutter(ask)}: sem resposta em ${(ask / 1_000_000_000L) * 2 + 15} s → TRAVOU/RECUSOU", stuck = true) },
                     ask / 1_000_000 * 2 + 15_000)
