@@ -1623,7 +1623,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     private fun runUnlockTest() {
         if (kindFor(mode) == SessionKind.VIDEO) { toast("Mude para Auto (foto), Pro ou Astro e rode o teste de novo"); return }
-        toast("Teste da trava: ~2 min (fotos de 1 s a 32 s), deixe o celular parado")
+        toast("Teste da trava: ~1 min (fotos de 1 s a 20 s), deixe o celular parado")
         Diagnostics.testUnlock(this, engine) { msg ->
             runOnUiThread {
                 AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)

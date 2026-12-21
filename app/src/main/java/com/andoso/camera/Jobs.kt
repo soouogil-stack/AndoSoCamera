@@ -240,7 +240,11 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
             raw = wantRaw,
             frames = n,
             onImage = { img ->
-                lastFrameAt.set(System.currentTimeMillis())
+                val nowMs = System.currentTimeMillis()
+                val gap = nowMs - lastFrameAt.getAndSet(nowMs)
+                // quadros longos: anota o intervalo real (o celular pode tirar uma "foto escura" depois de cada um)
+                if (longFrames && frames.get() in 1..4) AppLog.i("astro", "quadro ${frames.get() + 1} chegou ${"%.1f".format(Locale.US, gap / 1000.0)} s depois do anterior " +
+                    "(exposição ${Fmt.shutter(s.astroExposureNs)}${if (gap > s.astroExposureNs / 1_000_000 * 1.5) " → o celular está fazendo foto escura entre os quadros" else " → sem tempo morto"})")
                 if (img.format == android.graphics.ImageFormat.RAW_SENSOR) {
                     if (rawChan == null) {
                         rawChan = RawStacker(c.ch, null, exif, s.horizonForStack).chanAt

@@ -52,7 +52,7 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
 
     /**
      * Maior exposição que o app pede de verdade. O Edge 60 Pro anuncia 1/3 s mas obedece pedidos maiores
-     * (Teste da trava, dez/2026): com a exposição longa liberada, vai até 32 s como o modo Pro da Motorola.
+     * (Teste da trava, dez/2026): com a exposição longa liberada, vai até 20 s (o que passa disso trava a câmera).
      */
     val maxExposureNs: Long
         get() = if (LongExp.unlocked && advertisedMaxNs < LongExp.MAX_NS) LongExp.MAX_NS else advertisedMaxNs
@@ -252,9 +252,12 @@ class Caps(val id: String, val ch: CameraCharacteristics) {
 }
 
 
-/** Exposição longa além do anunciado (o Edge 60 Pro obedece até 32 s; o Teste da trava confirma ou desliga). */
+/**
+ * Exposição longa além do anunciado. O Edge 60 Pro obedece até 20 s (32 s trava a câmera, teste de 21/12/2026);
+ * o Teste da trava confirma ou desliga.
+ */
 object LongExp {
-    const val MAX_NS = 32_000_000_000L
+    const val MAX_NS = 20_000_000_000L
     @Volatile var unlocked = false
         private set
 
@@ -264,7 +267,7 @@ object LongExp {
     }
 
     fun set(ctx: android.content.Context, v: Boolean) {
-        if (unlocked != v) AppLog.i("exposição", if (v) "exposição longa LIGADA (até 32 s)" else "exposição longa DESLIGADA (volta a 1/3 s)")
+        if (unlocked != v) AppLog.i("exposição", if (v) "exposição longa LIGADA (até 20 s)" else "exposição longa DESLIGADA (volta a 1/3 s)")
         unlocked = v
         ctx.getSharedPreferences("ando", android.content.Context.MODE_PRIVATE).edit().putBoolean("exp_unlocked", v).apply()
     }
