@@ -313,8 +313,9 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                                     val uri = Storage.saveBitmap(ctx, bmp, name, exif)
                                     ui.preview(Finishing.thumb(bmp)); bmp.recycle()
                                     val total = "%.0f".format(Locale.US, count * expS)
-                                    AppLog.i("astro", "RAW pronto: ${rst.added} sub-pilhas, ${rst.rejected} rejeitadas")
-                                    return@guard ui.done(uri, "Céu salvo (RAW): $count quadros (${total}s de luz) em ${rst.added} sub-pilhas$suffix")
+                                    AppLog.i("astro", "RAW pronto: ${rst.added} sub-pilhas, ${rst.rejected} rejeitadas, ${rst.cloudySubs} sem estrelas (nuvem)")
+                                    val cloud = if (rst.mostlyCloudy) "\nCéu nublado: mais da metade da captura ficou sem estrelas; esta foto não representa uma noite limpa." else ""
+                                    return@guard ui.done(uri, "Céu salvo (RAW): $count quadros (${total}s de luz) em ${rst.added} sub-pilhas$suffix$cloud")
                                 }
                                 val st = stacker ?: return@guard ui.done(null, "Nada para empilhar")
                                 val bmp = st.result(s.astroLightPollution, s.astroStretch)

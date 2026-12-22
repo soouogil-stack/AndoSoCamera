@@ -1077,12 +1077,26 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         val shList = all.filter { it >= 250_000_000L }.ifEmpty { all.takeLast(6) }
         if (settings.astroExposureNs > c.maxExposureNs) settings.astroExposureNs = shList.last()
         add("exp", Ui.slider(this, "Exposição", shList.size, shList.indexOfFirst { it >= settings.astroExposureNs }.coerceAtLeast(0),
-            { p -> Fmt.shutter(shList[p]) }) { p -> settings.astroExposureNs = shList[p]; engine.refresh(); updateAstroTotal() })
+            { p -> Fmt.shutter(shList[p]) }) { p ->
+                val wasLong = settings.astroExposureNs >= 1_000_000_000L
+                settings.astroExposureNs = shList[p]; engine.refresh()
+                val isLong = settings.astroExposureNs >= 1_000_000_000L
+                if (wasLong != isLong && useFastAstro()) {
+                    // mudou de quadro curto para longo (ou o contrário): troca a lista de quadros
+                    settings.astroFrames = if (isLong) (if (settings.astroSub == AstroSub.RASTRO) 180 else 24)
+                        else (if (settings.astroSub == AstroSub.RASTRO) 2700 else 540)
+                    root.post { val keep = panelOpen; buildPanel(); panelOpen = keep; applyPanel() }
+                }
+                updateAstroTotal() })
         val isoList = Fmt.isoList(c.minIso, c.maxIso)
         add("iso", Ui.slider(this, "ISO", isoList.size, isoList.indexOfFirst { it >= settings.astroIso }.coerceAtLeast(0),
             { p -> isoList[p].toString() }) { p -> settings.astroIso = isoList[p]; engine.refresh() })
         val fast = useFastAstro()
+        // quadros longos (≥1 s, trava liberada) precisam de poucas dezenas; quadros curtos (1/3 s) de centenas
+        val longFr = settings.astroExposureNs >= 1_000_000_000L
         val frameOpts = when {
+            fast && longFr && settings.astroSub == AstroSub.RASTRO -> listOf(30, 60, 90, 120, 180, 240, 360, 480, 720)
+            fast && longFr -> listOf(4, 6, 8, 10, 15, 20, 24, 30, 36, 40, 60, 90, 120)
             fast && settings.astroSub == AstroSub.RASTRO -> listOf(900, 1800, 2700, 3600, 5400, 7200)
             fast -> listOf(90, 180, 270, 360, 540, 900, 1350, 1800, 2700)
             settings.astroSub == AstroSub.TIMELAPSE -> listOf(30, 60, 90, 120, 180, 240, 300, 450, 600, 900, 1800)
@@ -1092,7 +1106,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         }
         if (settings.astroFrames > frameOpts.last()) settings.astroFrames = frameOpts.last()
         if (shortExp && settings.astroSub == AstroSub.CEU && settings.astroFrames < 30) settings.astroFrames = 150
-        if (fast && settings.astroFrames < frameOpts.first()) settings.astroFrames = if (settings.astroSub == AstroSub.RASTRO) 2700 else 540
+        if (fast && !longFr && settings.astroFrames < frameOpts.first()) settings.astroFrames = if (settings.astroSub == AstroSub.RASTRO) 2700 else 540
+        if (fast && longFr && settings.astroFrames < frameOpts.first()) settings.astroFrames = frameOpts.first()
         add("frames", Ui.slider(this, if (fast) "Quadros" else "Fotos", frameOpts.size, frameOpts.indexOfFirst { it >= settings.astroFrames }.coerceAtLeast(0),
             { p -> frameOpts[p].toString() }) { p -> settings.astroFrames = frameOpts[p]; updateAstroTotal() })
         if (shortExp && settings.astroSub != AstroSub.TIMELAPSE) {
@@ -1169,7 +1184,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         add("focus", focusCalRow(c))
         add("focus", Ui.row(this, Ui.toggle(this, "Lupa de foco", engine.focusLoupe) { engine.focusLoupe = it; engine.refresh() }))
         add("timer", timerChoice())
-        addHelp(info("Sugestão: ${Fmt.shutter(c.maxExposureNs)} e ISO 3200–6400. Melhores noites: Perseidas (agosto), Oriônidas (outubro), Gemínidas (dezembro)."))
+        addHelp(info("Sugestão: 4 s e ISO 800 na cidade, 10 s e ISO 1600 em céu escuro (mais que isso o meteoro some no fundo). Melhores noites: Perseidas (agosto), Oriônidas (outubro), Gemínidas (dezembro)."))
     }
 
     private fun updateAstroTotal() {
@@ -1241,6 +1256,22 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         if (kindFor(mode) == SessionKind.VIDEO) { engine.toggleRecording(); return }
         // a exposição longa pode ter sido ligada/desligada (Teste da trava ou câmera recusou): reaplica a receita
         if (mode == Mode.ASTRO && !modeCustom && recipeKey != recipeKeyNow(engine.caps)) buildPanel()
+        // Céu é uma foto: se a captura passar de 15 min, confirma antes (evita 40 min por engano)
+        val tot = astroTotalSec()
+        if (mode == Mode.ASTRO && settings.astroSub == AstroSub.CEU && tot > 15 * 60) {
+            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Captura longa")
+                .setMessage("${settings.astroFrames} quadros de ${Fmt.shutter(settings.astroExposureNs)} = ${Fmt.seconds(tot)} de captura. " +
+                    "O recomendado para o Céu é até uns 10 minutos. Quer mesmo assim?")
+                .setPositiveButton("Começar") { _, _ -> fireShutter() }
+                .setNegativeButton("Cancelar", null)
+                .show()
+            return
+        }
+        fireShutter()
+    }
+
+    private fun fireShutter() {
         withTimer {
             when {
                 mode == Mode.ASTRO && settings.astroSub == AstroSub.METEOROS -> startJob {

@@ -335,6 +335,9 @@ object Finishing {
                 }
             }
         }
+        // Cor: a grade fina vale só para o BRILHO. A diferença de cor entre canais vira um degradê largo
+        // (plano + termo radial), senão nuvens de brilhos diferentes viram manchas rosa/verdes.
+        smoothChroma(grid, gx, gy)
         // fundo em baixa resolução (bicúbico), depois bilinear por pixel: sem degraus nem linhas de grade
         val step = 8
         val bw = (w + step - 1) / step + 1; val bh = (h + step - 1) / step + 1
@@ -358,6 +361,42 @@ object Finishing {
                 }
             }
         }
+    }
+
+    private fun smoothChroma(grid: Array<FloatArray>, gx: Int, gy: Int) {
+        val n = gx * gy
+        val lum = FloatArray(n) { (grid[0][it] + grid[1][it] + grid[2][it]) / 3f }
+        // base: 1, x, y, r² (x e y de -1 a 1)
+        fun basis(i: Int): DoubleArray {
+            val x = (i % gx) / (gx - 1.0) * 2 - 1; val y = (i / gx) / (gy - 1.0) * 2 - 1
+            return doubleArrayOf(1.0, x, y, x * x + y * y)
+        }
+        val ata = Array(4) { DoubleArray(4) }
+        for (i in 0 until n) { val b = basis(i); for (r in 0..3) for (c in 0..3) ata[r][c] += b[r] * b[c] }
+        for (ch in 0..2) {
+            val atb = DoubleArray(4)
+            for (i in 0 until n) { val b = basis(i); val d = (grid[ch][i] - lum[i]).toDouble(); for (r in 0..3) atb[r] += b[r] * d }
+            val coef = solve4(ata, atb) ?: continue
+            for (i in 0 until n) {
+                val b = basis(i)
+                grid[ch][i] = lum[i] + (coef[0] * b[0] + coef[1] * b[1] + coef[2] * b[2] + coef[3] * b[3]).toFloat()
+            }
+        }
+    }
+
+    private fun solve4(a0: Array<DoubleArray>, b0: DoubleArray): DoubleArray? {
+        val a = Array(4) { r -> DoubleArray(5) { c -> if (c < 4) a0[r][c] else b0[r] } }
+        for (col in 0..3) {
+            var piv = col
+            for (r in col + 1..3) if (abs(a[r][col]) > abs(a[piv][col])) piv = r
+            if (abs(a[piv][col]) < 1e-9) return null
+            val t = a[col]; a[col] = a[piv]; a[piv] = t
+            for (r in 0..3) if (r != col) {
+                val f = a[r][col] / a[col][col]
+                for (c in col..4) a[r][c] -= f * a[col][c]
+            }
+        }
+        return DoubleArray(4) { a[it][4] / a[it][it] }
     }
 
     private fun bicubic(g: FloatArray, gx: Int, gy: Int, fx: Float, fy: Float): Float {

@@ -75,6 +75,10 @@ class RawStacker(
     var added = 0; private set
     var rejected = 0; private set
     var lastInfo = ""; private set
+    /** Sub-pilhas sem estrelas medidas (nuvem): seguiram a previsão ou ficaram de fora. */
+    var cloudySubs = 0; private set
+    /** Mais da metade sem estrelas: o resultado não representa uma noite limpa. */
+    val mostlyCloudy get() = added + rejected >= 4 && cloudySubs * 2 > added + rejected
 
     /** Canal de cada posição do bloco 2x2. */
     val chanAt: IntArray = when (ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0) {
@@ -244,7 +248,7 @@ class RawStacker(
             // sem medida e sem previsão: nos primeiros ~12 s as estrelas quase não andam (soma sem alinhar);
             // depois disso somar sem alinhar vira risco, então a sub-pilha fica de fora
             if (warp == null && minutes > 0.2) {
-                rejected++
+                rejected++; cloudySubs++
                 lastInfo = (if (how.isNotEmpty()) "medida recusada: $how" else if (est != null) "alinhamento impossível (nuvem?)" else "poucas estrelas (nuvem?)") +
                     ", deixada de fora para não riscar"
                 AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
@@ -252,6 +256,7 @@ class RawStacker(
             }
             accumulate(l, warp)
             added++
+            if (predicted) cloudySubs++
             val fx = if (fixedPts.isNotEmpty()) " · ${fixedPts.size} pontos parados ignorados" else ""
             lastInfo = if (predicted) "nuvem: seguiu o movimento do céu medido antes" + (if (how.isNotEmpty()) " ($how)" else "")
                 else if (t != null) "alinhada · ${t.inliers} estrelas · $how$fx"
