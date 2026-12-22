@@ -359,7 +359,57 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
 
     // ------------------------------------------------------------------ LUA
 
+    /**
+     * Lua: o "infinito" de fábrica da lente não é exato. Antes das fotos, testa várias posições de foco
+     * perto do infinito (2 fotos em cada) e fica com a que deixa a borda e as crateras mais nítidas.
+     */
     fun moon(ui: JobUi) {
+        val c = engine.caps
+        if (c == null || !c.hasAf) { moonShoot(ui); return }
+        val base = engine.infinityFocus()
+        val steps = listOf(0f, 0.05f, 0.1f, 0.15f, 0.2f, 0.3f, 0.4f, 0.5f, 0.7f, 1.0f)
+        val pos = (steps + base).map { it.coerceIn(0f, c.minFocusDiopters) }.distinct().sorted()
+        val per = 2
+        val dir = Storage.sessionDir(ctx, "lua_foco")
+        val sweep = LuckyMoon()
+        val score = DoubleArray(pos.size)
+        AppLog.i("lua", "procurando o foco: ${pos.size} posições de ${"%.2f".format(Locale.US, pos.first())} a ${"%.2f".format(Locale.US, pos.last())}")
+        ui.progress("Lua: ajustando o foco…")
+        engine.captureSequence(
+            count = pos.size * per, gapMs = 120,
+            makeRequest = { i -> engine.moonFocus = pos[i / per]; engine.stillRequest() },
+            onFrame = { idx, bytes ->
+                engine.proc.execute {
+                    guard(ui) {
+                        val f = File(dir, "f%03d.jpg".format(Locale.US, idx))
+                        f.writeBytes(bytes)
+                        val fr = sweep.analyze(f)
+                        if (fr != null) score[idx / per] = max(score[idx / per], fr.score)
+                        f.delete()
+                        ui.progress("Lua: ajustando o foco ${idx / per + 1}/${pos.size}")
+                    }
+                }
+            },
+            onFinish = { _, cancelled ->
+                engine.proc.execute {
+                    dir.deleteRecursively()
+                    if (cancelled) { engine.moonFocus = null; ui.done(null, "Lua cancelada"); return@execute }
+                    val bi = score.indices.maxByOrNull { score[it] } ?: -1
+                    if (bi < 0 || score[bi] <= 0.0) {
+                        engine.moonFocus = null
+                        AppLog.i("lua", "foco: Lua não encontrada na varredura, uso o infinito de fábrica")
+                    } else {
+                        engine.moonFocus = pos[bi]
+                        AppLog.i("lua", "foco escolhido: ${"%.2f".format(Locale.US, pos[bi])} (nitidez " +
+                            pos.indices.joinToString(" ") { "%.2f=%.0f".format(Locale.US, pos[it], score[it]) } + ")")
+                    }
+                    moonShoot(ui)
+                }
+            }
+        )
+    }
+
+    private fun moonShoot(ui: JobUi) {
         val n = s.moonFrames
         val dir = Storage.sessionDir(ctx, "lua")
         val name = "ANDOSO_LUA_${Storage.stamp()}"
@@ -381,6 +431,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                 }
             },
             onFinish = { completed, _ ->
+                engine.moonFocus = null
                 engine.proc.execute {
                     guard(ui) {
                         if (lucky.frames.isEmpty()) {
@@ -390,7 +441,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                         // salva também a melhor foto inteira
                         val best = lucky.frames.maxByOrNull { it.score }!!
                         Storage.saveJpeg(ctx, best.file.readBytes(), name + "_MELHOR")
-                        val bmp = lucky.stack(s.moonKeepPct) { ui.progress(it) }
+                        val bmp = lucky.stack(s.moonKeepPct, s.moonZoom) { ui.progress(it) }
                             ?: return@guard ui.done(null, "Falha ao juntar a Lua")
                         val uri = Storage.saveBitmap(ctx, bmp, name, exif)
                         ui.preview(Finishing.thumb(bmp)); bmp.recycle()

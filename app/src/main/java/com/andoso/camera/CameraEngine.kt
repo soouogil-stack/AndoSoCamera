@@ -416,6 +416,9 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
 
     fun infinityFocus(): Float = settings.infinityCal[lensKey()] ?: 0f
 
+    /** Foco escolhido pela varredura do modo Lua (vale só durante a captura). */
+    @Volatile var moonFocus: Float? = null
+
     /** Guarda a medição atual antes de entrar no manual (para o "semi-automático" do Pro). */
     fun snapshotMetering() {
         lastResult?.let {
@@ -493,7 +496,7 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
                 }
             }
             Mode.LUA -> {
-                focusManual(b, infinityFocus())
+                focusManual(b, moonFocus ?: infinityFocus())
                 manualExposure(b, settings.moonExposureNs, settings.moonIso, still)
                 setWb(b, WbPreset.DIA)
             }
