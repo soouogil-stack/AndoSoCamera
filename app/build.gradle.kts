@@ -11,8 +11,8 @@ android {
         applicationId = "com.andoso.camera"
         minSdk = 30
         targetSdk = 35
-        versionCode = 42
-        versionName = "3.6"
+        versionCode = 43
+        versionName = "3.7"
     }
 
     // Duas versões: a normal e a "Motorola", que usa o nome de pacote com.motorola.camera3.

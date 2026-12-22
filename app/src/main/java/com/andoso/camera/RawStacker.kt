@@ -117,6 +117,10 @@ class RawStacker(
     private var lastGoodQ: DoubleArray? = null
     /** Minuto da medida que gerou [lastGoodQ] (o giro e o momento andam sempre juntos). */
     private var lastGoodQMin = 0.0
+    /** Velocidades medidas (graus por minuto) das medidas boas pela esfera. */
+    private val rates = ArrayList<Double>()
+    /** Velocidade do céu medida (mediana), ou 0 enquanto houver menos de 3 medidas. */
+    private fun skyRate(): Double = if (rates.size < 3) 0.0 else rates.sorted()[rates.size / 2]
     var sphereUsed = 0; private set
 
     // --- pontos parados (luz de poste, grade, fio): não são estrelas ---
@@ -133,6 +137,9 @@ class RawStacker(
     /** Correção de vinheta do sensor (o RAW vem sem ela): ganhos por canal numa grade pequena. */
     private var shade: Array<FloatArray>? = null
     private var shadeW = 0; private var shadeH = 0
+    /** Coeficientes da sobra de vinheta da lente: brilho relativo p(r) = 1 + a r² + b r⁴ + c r⁶. */
+    private var lensCurve: DoubleArray? = null
+    private var lensGain: FloatArray? = null
 
     init {
         val pat = ch.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
@@ -150,14 +157,27 @@ class RawStacker(
         }
         result?.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { m ->
             shadeW = m.columnCount; shadeH = m.rowCount
-            // canais do mapa: 0 R, 1 G par, 2 G ímpar, 3 B
-            // só a parte de luminância (verde) e com 60% da força: a correção cheia deixava bordas claras e roxas
-            val g = FloatArray(shadeW * shadeH) { k ->
+            // canais do mapa: 0 R, 1 G par, 2 G ímpar, 3 B. Força total e por cor: medido num DNG de fundo liso
+            // (22/12), o mapa cheio deixa as três cores iguais; o que sobra é só brilho, tirado pela curva da lente.
+            val cnt = shadeW * shadeH
+            val r = FloatArray(cnt); val g = FloatArray(cnt); val b = FloatArray(cnt)
+            for (k in 0 until cnt) {
                 val col = k % shadeW; val row = k / shadeW
-                val v = (m.getGainFactor(1, col, row) + m.getGainFactor(2, col, row)) / 2f
-                1f + 0.6f * (v - 1f)
+                r[k] = m.getGainFactor(0, col, row)
+                g[k] = (m.getGainFactor(1, col, row) + m.getGainFactor(2, col, row)) / 2f
+                b[k] = m.getGainFactor(3, col, row)
             }
-            shade = arrayOf(g, g, g)
+            shade = arrayOf(r, g, b)
+        }
+        // Sobra de vinheta depois do mapa do celular (o fabricante corrige só parte): curva medida por lente
+        // em fotos de fundo liso (DNG, 22/12). r = distância ao centro / meia diagonal.
+        val facing = ch.get(CameraCharacteristics.LENS_FACING)
+        val arr = ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        lensCurve = if (shade == null || facing != CameraCharacteristics.LENS_FACING_BACK || arr == null) null
+        else when {
+            arr.width == 4096 && arr.height == 3072 -> doubleArrayOf(-1.2814, 1.6530, -0.8557)   // 1x
+            arr.width == 4080 && arr.height == 3060 -> doubleArrayOf(-0.9971, 1.1006, -0.4849)   // 0,5x
+            else -> null
         }
         result?.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { t ->
             for (r in 0..2) for (c in 0..2) ccm[r * 3 + c] = t.getElement(c, r).toFloat()
@@ -173,7 +193,8 @@ class RawStacker(
         cyFull = if (useIntr) intr!![3].toDouble() else -1.0
         AppLog.i("raw", "CFA ${chanAt.joinToString()} · preto ${black.joinToString { "%.0f".format(it) }} · " +
             "faixa ${"%.0f".format(range)} · ganhos ${gains.joinToString { "%.2f".format(it) }} · " +
-            (if (shade != null) "vinheta ${shadeW}x$shadeH" else "sem mapa de vinheta"))
+            (if (shade != null) "vinheta ${shadeW}x$shadeH" else "sem mapa de vinheta") +
+            (if (lensCurve != null) " · curva da lente medida" else ""))
     }
 
     /** Uma sub-pilha pronta: normaliza, tira pixels quentes, acha estrelas, alinha e soma. */
@@ -200,6 +221,7 @@ class RawStacker(
             while (i < l.size) { l[i] = (s[i] - bl) / div * g; i += 3 }
         }
         applyShading(l)
+        applyLensCurve(l)
         if (sky == null) {
             horizonUsed = if (horizon < 0f) HorizonAuto.detect(w, h, exifOrientation) { x, y -> lum(l, (y * w + x) * 3) * 8f } else horizon
             sky = SkyRegion(w, h, exifOrientation, horizonUsed)
@@ -233,8 +255,15 @@ class RawStacker(
                 if (ang != null && ang > 0.05 + 0.32 * minutes) { t = null; how = "giro rápido demais" }
                 else if (minutes >= 1.0 && ang != null && ang < 0.1 * minutes) { t = null; how = "parado (agarrou no chão?)" }
                 else if (minutes >= 1.0 && ang == null && rigidMove(t) < 1.5 * minutes) { t = null; how = "parado (agarrou no chão?)" }
+                // depois de 3 medidas boas o app sabe a velocidade do céu: medida muito fora dela é falsa
+                // (ex.: 0,03° quando o esperado era 0,22° = agarrou o telhado), mesmo antes de 1 minuto
+                else if (ang != null && minutes >= 0.4 && skyRate() > 0 &&
+                    abs(ang - skyRate() * minutes) > maxOf(0.08, 0.35 * skyRate() * minutes)) {
+                    t = null; how = "giro fora da velocidade do céu (${"%.2f".format(ang)}°, esperado ${"%.2f".format(skyRate() * minutes)}°)"
+                }
                 else if (sp != null) {
                     warp = SphereWarp(quatToMat(sp), fpx, ccx, ccy); lastGoodQ = sp; lastGoodQMin = minutes
+                    if (minutes >= 0.3 && ang != null) rates += ang / minutes
                     sphereUsed++; how = "esfera · ${"%.2f".format(ang)}°"
                 }
                 // alinhamento simples (sem esfera): depois que a esfera já funcionou, ou girando ao contrário
@@ -281,6 +310,21 @@ class RawStacker(
         return true
     }
 
+    private fun applyLensCurve(l: FloatArray) {
+        val cf = lensCurve ?: return
+        val gmap = lensGain?.takeIf { it.size == w * h } ?: FloatArray(w * h).also { gm ->
+            val cx = w / 2.0; val cy = h / 2.0; val half = kotlin.math.hypot(cx, cy)
+            for (y in 0 until h) for (x in 0 until w) {
+                val rr = kotlin.math.hypot(x + 0.5 - cx, y + 0.5 - cy) / half
+                val r2 = rr * rr
+                val p = 1 + cf[0] * r2 + cf[1] * r2 * r2 + cf[2] * r2 * r2 * r2
+                gm[y * w + x] = (1.0 / p.coerceAtLeast(0.3)).toFloat()
+            }
+            lensGain = gm
+        }
+        for (k in 0 until w * h) { val g = gmap[k]; val i = k * 3; l[i] *= g; l[i + 1] *= g; l[i + 2] *= g }
+    }
+
     private fun applyShading(l: FloatArray) {
         val sh = shade ?: return
         if (shadeW < 2 || shadeH < 2) return
@@ -321,26 +365,21 @@ class RawStacker(
     }
 
     /**
-     * Pixels quentes "mornos" ficam sempre no mesmo lugar do sensor; as estrelas andam. Compara picos
-     * da sub-pilha 1, 16 e 31 (uns 45 s entre elas): o que se repete nas três é defeito do sensor e é
-     * apagado em todas as próximas (senão vira arco quando o app gira as fotos para seguir o céu).
+     * Pixels quentes ficam sempre no mesmo lugar do sensor e acendem UMA cor só (o DNG escuro de 22/12 mostrou
+     * ~300, quase todos isolados); estrela acende as três cores. Compara as sub-pilhas 1 e 3 (o mapa já vale da 3ª
+     * em diante) e completa com a 16: o que se repete é defeito do sensor e é apagado em todas as próximas
+     * (senão vira tracinho colorido quando o app gira as fotos para seguir o céu).
      */
     private fun trackHot(l: FloatArray) {
         val idx = subIndex++
-        if (idx == 0 || idx == 15 || idx == 30) {
-            val m = BooleanArray(w * h)
-            for (y in 1 until h - 1) for (x in 1 until w - 1) {
-                val i = (y * w + x) * 3
-                val v = lum(l, i)
-                val nb = (lum(l, i - 3) + lum(l, i + 3) + lum(l, i - w * 3) + lum(l, i + w * 3)) / 4f
-                if (v > nb * 1.6f + 0.004f) m[y * w + x] = true
-            }
+        if (idx == 0 || idx == 2 || idx == 15) {
+            val m = hotCandidates(l)
             when (idx) {
                 0 -> hotA = m
-                15 -> { val a = hotA!!; for (k in m.indices) m[k] = m[k] && a[k]; hot = m; hotA = null }
-                else -> { val hh = hot ?: m; for (k in m.indices) hh[k] = hh[k] && m[k]; hot = hh }
+                2 -> { val a = hotA!!; val hh = BooleanArray(w * h) { m[it] && a[it] }; hot = hh }
+                else -> { val a = hotA; val hh = hot ?: BooleanArray(w * h); if (a != null) for (k in m.indices) if (m[k] && a[k]) hh[k] = true; hot = hh; hotA = null }
             }
-            hot?.let { hh -> if (idx >= 15) AppLog.i("raw", "pixels quentes achados: ${hh.count { it }}") }
+            hot?.let { hh -> if (idx >= 2) AppLog.i("raw", "pixels quentes achados: ${hh.count { it }}") }
         }
         val hh = hot ?: return
         for (y in 1 until h - 1) for (x in 1 until w - 1) {
@@ -348,6 +387,52 @@ class RawStacker(
             val i = (y * w + x) * 3
             for (c in 0..2) l[i + c] = (l[i - 3 + c] + l[i + 3 + c] + l[i - w * 3 + c] + l[i + w * 3 + c]) / 4f
         }
+    }
+
+    /**
+     * Candidatos a pixel quente numa sub-pilha: alguma cor bem acima da mediana dos 4 vizinhos (mais de 6x o ruído
+     * do lugar, medido em blocos de 64 px: a correção de vinheta deixa os cantos mais ruidosos) e as outras cores
+     * normais. Testado com o DNG escuro e o de fundo liso deste celular (22/12): acha os fortes sem marcar estrelas.
+     */
+    private fun hotCandidates(l: FloatArray): BooleanArray {
+        val d = FloatArray(w * h * 3)
+        val n = FloatArray(4)
+        for (y in 1 until h - 1) for (x in 1 until w - 1) {
+            val i = (y * w + x) * 3
+            for (c in 0..2) {
+                n[0] = l[i - 3 + c]; n[1] = l[i + 3 + c]; n[2] = l[i - w * 3 + c]; n[3] = l[i + w * 3 + c]
+                n.sort()
+                d[i + c] = l[i + c] - (n[1] + n[2]) / 2f
+            }
+        }
+        val B = 64
+        val bxN = (w + B - 1) / B; val byN = (h + B - 1) / B
+        val sig = FloatArray(bxN * byN * 3)
+        val samp = FloatArray((B / 4) * (B / 4))
+        for (by in 0 until byN) for (bx in 0 until bxN) for (c in 0..2) {
+            var k = 0
+            var y = by * B + 1
+            while (y < min(h - 1, (by + 1) * B)) {
+                var x = bx * B + 1
+                while (x < min(w - 1, (bx + 1) * B) && k < samp.size) { samp[k++] = abs(d[(y * w + x) * 3 + c]); x += 4 }
+                y += 4
+            }
+            if (k == 0) { sig[(by * bxN + bx) * 3 + c] = 1f; continue }
+            java.util.Arrays.sort(samp, 0, k)
+            sig[(by * bxN + bx) * 3 + c] = 1.4826f * samp[k / 2] + 1e-6f
+        }
+        val m = BooleanArray(w * h)
+        for (y in 1 until h - 1) for (x in 1 until w - 1) {
+            val i = (y * w + x) * 3
+            val sb = ((y / B) * bxN + x / B) * 3
+            var spike = 0; var calm = 0
+            for (c in 0..2) {
+                val v = d[i + c]; val sg = sig[sb + c]
+                if (v > 6f * sg) spike++ else if (v < 2f * sg) calm++
+            }
+            if (spike in 1..2 && spike + calm == 3) m[y * w + x] = true
+        }
+        return m
     }
 
     /** Estrelas numa versão 8 bits realçada (só para achar e alinhar). */
@@ -582,6 +667,7 @@ class RawStacker(
     private fun patternInStack(): FloatArray? {
         val g = fpGroups
         if (g.size < 5 || warps.isEmpty()) { fpGroups.clear(); fpTemp = null; return null }
+        val nGroups = g.size
         val nP = w * h * 3
         val p = FloatArray(nP)
         val v = IntArray(g.size)
@@ -628,7 +714,16 @@ class RawStacker(
         val samp = FloatArray((nP + 96) / 97) { kotlin.math.abs(p[(it * 97).coerceAtMost(nP - 1)]) }
         samp.sort()
         val sig = max(1e-7f, 1.4826f * samp[samp.size / 2])
-        for (q in 0 until nP) if (kotlin.math.abs(p[q]) > 4f * sig) p[q] = 0f
+        // pico forte e ISOLADO numa cor = pixel quente (fica no padrão para ser tirado); pico com vizinhos = luz/estrela (não mexe)
+        val keepSpike = BooleanArray(nP)
+        for (y in 1 until h - 1) for (x in 1 until w - 1) for (c in 0..2) {
+            val q = (y * w + x) * 3 + c
+            if (p[q] <= 4f * sig) continue
+            val lim = 2f * sig
+            if (p[q - 3] < lim && p[q + 3] < lim && p[q - w * 3] < lim && p[q + w * 3] < lim) keepSpike[q] = true
+        }
+        var spikes = 0
+        for (q in 0 until nP) if (kotlin.math.abs(p[q]) > 4f * sig) { if (keepSpike[q]) spikes++ else p[q] = 0f }
         // como o padrão ficou na soma: média de até 8 giros representativos, pesados pelo número de sub-pilhas
         val out = FloatArray(nP)
         val groups = min(8, warps.size)
@@ -656,7 +751,7 @@ class RawStacker(
         }
         val inv = (1.0 / wt).toFloat()
         for (q in 0 until nP) out[q] *= inv
-        AppLog.i("raw", "padrão do sensor tirado (${g.size} grupos · ${"%.5f".format(sig)})")
+        AppLog.i("raw", "padrão do sensor tirado ($nGroups grupos · ${"%.5f".format(sig)} · $spikes pixels quentes)")
         return out
     }
 
