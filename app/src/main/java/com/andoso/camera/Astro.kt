@@ -6,6 +6,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Empilhamento do céu: cada foto tem as estrelas alinhadas à primeira (compensa a rotação da Terra),
@@ -278,8 +279,11 @@ object Finishing {
     }
 
     fun removeGradient(m: IntArray, w: Int, h: Int, sky: SkyRegion) {
-        val gx = 12
-        val gy = max(6, (gx * h + w / 2) / w)
+        // Amostra o fundo numa grade (percentil 35: estrelas e luzes não puxam para cima) e ajusta uma
+        // superfície suave (polinômio) em cada cor. A superfície acompanha a vinheta até os cantos sem o
+        // "achatamento" de uma grade suavizada (que deixava o centro claro e as bordas escuras).
+        val gx = 24
+        val gy = max(12, (gx * h + w / 2) / w)
         val cw = w.toFloat() / gx; val ch = h.toFloat() / gy
         val bins = MAXV + 1
         val hist = Array(3) { IntArray(bins) }
@@ -298,52 +302,30 @@ object Finishing {
                         hist[0][m[k].coerceIn(0, MAXV)]++; hist[1][m[k + 1].coerceIn(0, MAXV)]++; hist[2][m[k + 2].coerceIn(0, MAXV)]++
                         total++
                     }
-                    x += 4
+                    x += 3
                 }
-                y += 4
+                y += 3
             }
-            // abaixo da mediana: estrelas e luzes não puxam o fundo para cima
             if (total >= 40) for (c in 0..2) grid[c][cy * gx + cx] = percentileN(hist[c], total, 0.35f)
         }
-        for (c in 0..2) {
-            val g = grid[c]
-            if (g.none { it >= 0 }) return
-            // células sem céu copiam a vizinha válida mais próxima (não a média da foto toda)
-            var guard = 0
-            while (g.any { it < 0 } && guard++ < gx + gy) {
-                val copy = g.copyOf()
-                for (cy in 0 until gy) for (cx in 0 until gx) {
-                    if (copy[cy * gx + cx] >= 0) continue
-                    var s = 0f; var n = 0
-                    for (dy in -1..1) for (dx in -1..1) {
-                        val xx = cx + dx; val yy = cy + dy
-                        if (xx in 0 until gx && yy in 0 until gy && copy[yy * gx + xx] >= 0) { s += copy[yy * gx + xx]; n++ }
-                    }
-                    if (n > 0) g[cy * gx + cx] = s / n
-                }
-            }
-            // suaviza a grade duas vezes
-            repeat(2) {
-                val copy = g.copyOf()
-                for (cy in 0 until gy) for (cx in 0 until gx) {
-                    var s = 0f; var n = 0f
-                    for (dy in -1..1) for (dx in -1..1) {
-                        val xx = cx + dx; val yy = cy + dy
-                        if (xx in 0 until gx && yy in 0 until gy) { val wt = if (dx == 0 && dy == 0) 2f else 1f; s += copy[yy * gx + xx] * wt; n += wt }
-                    }
-                    g[cy * gx + cx] = s / n
-                }
-            }
+        val valid = (0 until gx * gy).filter { grid[0][it] >= 0 }
+        if (valid.size < 12) return
+        // céu quase inteiro: polinômio de grau 4 (pega a vinheta forte dos cantos);
+        // com chão na foto, grau 2 (não inventa curva onde não há céu)
+        val deg = if (valid.size >= gx * gy * 85 / 100) 4 else 2
+        fun nx(cx: Float) = (cx + 0.5f) / gx * 2f - 1f
+        fun ny(cy: Float) = (cy + 0.5f) / gy * 2f - 1f
+        val coefs = Array(3) { c ->
+            fitPoly(valid.map { nx((it % gx).toFloat()) }, valid.map { ny((it / gx).toFloat()) }, valid.map { grid[c][it] }, deg)
+                ?: return
         }
-        // Cor: a grade fina vale só para o BRILHO. A diferença de cor entre canais vira um degradê largo
-        // (plano + termo radial), senão nuvens de brilhos diferentes viram manchas rosa/verdes.
-        smoothChroma(grid, gx, gy)
+        val bgAt = { c: Int, gxF: Float, gyF: Float -> evalPoly(coefs[c], nx(gxF), ny(gyF), deg) }
         // fundo em baixa resolução (bicúbico), depois bilinear por pixel: sem degraus nem linhas de grade
         val step = 8
         val bw = (w + step - 1) / step + 1; val bh = (h + step - 1) / step + 1
         val low = Array(3) { FloatArray(bw * bh) }
         for (c in 0..2) for (by in 0 until bh) for (bx in 0 until bw) {
-            low[c][by * bw + bx] = bicubic(grid[c], gx, gy, (bx * step) / cw - 0.5f, (by * step) / ch - 0.5f)
+            low[c][by * bw + bx] = bgAt(c, (bx * step) / cw - 0.5f, (by * step) / ch - 0.5f)
         }
         val ped = floatArrayOf(10f * ONE, 10f * ONE, 12f * ONE)
         for (y in 0 until h) {
@@ -361,6 +343,61 @@ object Finishing {
                 }
             }
         }
+    }
+
+    /** Mínimos quadrados robustos: ajusta, tira as células que fogem muito (nuvem, Via Láctea forte) e ajusta de novo. */
+    private fun fitPoly(xs: List<Float>, ys: List<Float>, v: List<Float>, deg: Int): DoubleArray? {
+        val n = xs.size
+        val terms = (deg + 1) * (deg + 2) / 2
+        val keep = BooleanArray(n) { true }
+        var coef: DoubleArray? = null
+        repeat(3) {
+            val ata = Array(terms) { DoubleArray(terms) }
+            val atb = DoubleArray(terms)
+            for (i in 0 until n) {
+                if (!keep[i]) continue
+                val b = polyTerms(xs[i], ys[i], deg)
+                for (r in 0 until terms) { atb[r] += b[r] * v[i]; for (q in 0 until terms) ata[r][q] += b[r] * b[q] }
+            }
+            coef = solveN(ata, atb) ?: return coef
+            var ss = 0.0; var k = 0
+            val res = DoubleArray(n) { i -> (v[i] - evalPoly(coef!!, xs[i], ys[i], deg)).toDouble() }
+            for (i in 0 until n) if (keep[i]) { ss += res[i] * res[i]; k++ }
+            val sd = sqrt(ss / max(1, k)) + 1e-6
+            for (i in 0 until n) keep[i] = abs(res[i]) < 2.5 * sd
+            if (keep.count { it } < terms + 4) return coef
+        }
+        return coef
+    }
+
+    private fun polyTerms(x: Float, y: Float, deg: Int): DoubleArray {
+        val out = DoubleArray((deg + 1) * (deg + 2) / 2)
+        var k = 0
+        for (a in 0..deg) for (b in 0..deg - a) out[k++] = Math.pow(x.toDouble(), a.toDouble()) * Math.pow(y.toDouble(), b.toDouble())
+        return out
+    }
+
+    private fun evalPoly(c: DoubleArray, x: Float, y: Float, deg: Int): Float {
+        val t = polyTerms(x, y, deg)
+        var s = 0.0
+        for (i in t.indices) s += c[i] * t[i]
+        return s.toFloat()
+    }
+
+    private fun solveN(a0: Array<DoubleArray>, b0: DoubleArray): DoubleArray? {
+        val n = b0.size
+        val a = Array(n) { r -> DoubleArray(n + 1) { c -> if (c < n) a0[r][c] else b0[r] } }
+        for (col in 0 until n) {
+            var piv = col
+            for (r in col + 1 until n) if (abs(a[r][col]) > abs(a[piv][col])) piv = r
+            if (abs(a[piv][col]) < 1e-12) return null
+            val t = a[col]; a[col] = a[piv]; a[piv] = t
+            for (r in 0 until n) if (r != col) {
+                val f = a[r][col] / a[col][col]
+                if (f != 0.0) for (c in col..n) a[r][c] -= f * a[col][c]
+            }
+        }
+        return DoubleArray(n) { a[it][n] / a[it][it] }
     }
 
     private fun smoothChroma(grid: Array<FloatArray>, gx: Int, gy: Int) {
