@@ -126,11 +126,13 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         prefs = getSharedPreferences("ando", Context.MODE_PRIVATE)
         LongExp.load(this)
         loadPrefs()
-        if (prefs.getInt("recipe_ver", 0) < 4) {
-            // receitas do Astro mudaram (quadros longos): esquece ajustes antigos
+        if (prefs.getInt("recipe_ver", 0) < 5) {
+            // v4: receitas do Astro mudaram (quadros longos). v5: o erro dos 540 quadros marcou o Céu como
+            // "personalizado" sem o usuário mexer: esquece esses ajustes e volta ao recomendado
             val e = prefs.edit()
             for (k in prefs.all.keys) if (k.startsWith("rc_")) e.remove(k)
-            e.putInt("recipe_ver", 4).apply()
+            e.putInt("recipe_ver", 5).apply()
+            AppLog.i("app", "ajustes dos modos voltaram ao recomendado (atualização)")
         }
         prepareModeSettings()
         engine = CameraEngine(this, settings, this)

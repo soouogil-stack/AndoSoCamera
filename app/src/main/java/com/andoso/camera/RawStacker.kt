@@ -115,6 +115,8 @@ class RawStacker(
     private val cyFull: Double
     private var fpx = 0.0; private var ccx = 0.0; private var ccy = 0.0
     private var lastGoodQ: DoubleArray? = null
+    /** Minuto da medida que gerou [lastGoodQ] (o giro e o momento andam sempre juntos). */
+    private var lastGoodQMin = 0.0
     var sphereUsed = 0; private set
 
     // --- pontos parados (luz de poste, grade, fio): não são estrelas ---
@@ -231,19 +233,31 @@ class RawStacker(
                 if (ang != null && ang > 0.05 + 0.32 * minutes) { t = null; how = "giro rápido demais" }
                 else if (minutes >= 1.0 && ang != null && ang < 0.1 * minutes) { t = null; how = "parado (agarrou no chão?)" }
                 else if (minutes >= 1.0 && ang == null && rigidMove(t) < 1.5 * minutes) { t = null; how = "parado (agarrou no chão?)" }
-                else if (sp != null) { warp = SphereWarp(quatToMat(sp), fpx, ccx, ccy); lastGoodQ = sp; sphereUsed++; how = "esfera · ${"%.2f".format(ang)}°" }
+                else if (sp != null) {
+                    warp = SphereWarp(quatToMat(sp), fpx, ccx, ccy); lastGoodQ = sp; lastGoodQMin = minutes
+                    sphereUsed++; how = "esfera · ${"%.2f".format(ang)}°"
+                }
+                // alinhamento simples (sem esfera): depois que a esfera já funcionou, ou girando ao contrário
+                // do que foi medido antes, é medida falsa (luzes do chão, nuvem)
+                else if (minutes >= 1.0 && sphereUsed > 0) { t = null; how = "medida fraca (sem esfera)" }
+                else if (minutes >= 1.0 && lastGood?.let { g -> abs(g.theta) > 1e-4 && abs(t.theta) > 1e-4 && (g.theta > 0) != (t.theta > 0) } == true) {
+                    t = null; how = "girou ao contrário"
+                }
                 else { warp = RigidWarp(t); how = "giro ${"%.2f".format(Math.toDegrees(t.theta))}°" }
                 if (t != null) { lastGood = t; lastGoodMin = minutes }
             }
             var predicted = false
             if (warp == null) {
-                val ratio = if (lastGoodMin > 0) minutes / lastGoodMin else 99.0
-                if (lastGoodMin > 0.1 && ratio <= 6.0) {
-                    val q = lastGoodQ
+                // segue o movimento medido, mas só até 2 min sem medir: depois disso o chute vira risco
+                val q = lastGoodQ
+                val baseMin = if (q != null) lastGoodQMin else lastGoodMin
+                val ratio = if (baseMin > 0) minutes / baseMin else 99.0
+                val gap = minutes - maxOf(lastGoodMin, lastGoodQMin)
+                if (baseMin > 0.1 && ratio <= 6.0 && gap <= 2.0) {
                     warp = if (q != null) SphereWarp(quatToMat(quatPow(q, ratio)), fpx, ccx, ccy)
                     else lastGood!!.let { g -> RigidWarp(Rigid(g.theta * ratio, g.tx * ratio, g.ty * ratio, 0)) }
                     predicted = true
-                }
+                } else if (baseMin > 0.1 && how.isEmpty()) how = "sem estrelas há ${"%.1f".format(gap)} min"
             }
             // sem medida e sem previsão: nos primeiros ~12 s as estrelas quase não andam (soma sem alinhar);
             // depois disso somar sem alinhar vira risco, então a sub-pilha fica de fora
