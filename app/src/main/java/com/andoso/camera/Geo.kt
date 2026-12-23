@@ -26,15 +26,6 @@ object Geo {
         return 2 * R * atan2(sqrt(a), sqrt(1 - a))
     }
 
-    /** Rumo em graus (0 = norte, 90 = leste). */
-    fun bearing(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
-        val p1 = Math.toRadians(lat1); val p2 = Math.toRadians(lat2)
-        val dl = Math.toRadians(lon2 - lon1)
-        val y = sin(dl) * cos(p2)
-        val x = cos(p1) * sin(p2) - sin(p1) * cos(p2) * cos(dl)
-        return (Math.toDegrees(atan2(y, x)) + 360) % 360
-    }
-
     // ---- Web Mercator em "pixels globais" num zoom z (tiles de 256 px)
 
     fun lonToPx(lon: Double, z: Int): Double = (lon + 180.0) / 360.0 * 256.0 * (1 shl z)
@@ -42,13 +33,6 @@ object Geo {
     fun latToPx(lat: Double, z: Int): Double {
         val s = sin(Math.toRadians(lat.coerceIn(-85.0, 85.0)))
         return (0.5 - ln((1 + s) / (1 - s)) / (4 * PI)) * 256.0 * (1 shl z)
-    }
-
-    fun pxToLon(px: Double, z: Int): Double = px / (256.0 * (1 shl z)) * 360.0 - 180.0
-
-    fun pxToLat(py: Double, z: Int): Double {
-        val n = PI - 2.0 * PI * py / (256.0 * (1 shl z))
-        return Math.toDegrees(kotlin.math.atan(0.5 * (kotlin.math.exp(n) - kotlin.math.exp(-n))))
     }
 
     /** Metros por pixel de Mercator no zoom z, na latitude dada. */
@@ -71,12 +55,6 @@ object Geo {
         for (y in y0..y1) for (x in x0..x1) out += Triple(z, x, y)
         return out
     }
-
-    @Suppress("unused")
-    fun latFromMercatorY(y: Double): Double = Math.toDegrees(2 * kotlin.math.atan(kotlin.math.exp(y)) - PI / 2)
-
-    @Suppress("unused")
-    fun mercatorY(lat: Double): Double = ln(tan(PI / 4 + Math.toRadians(lat) / 2))
 
     /** Formata km com vírgula: 14,2 */
     fun km(m: Double, decimals: Int = 1): String = String.format(java.util.Locale.US, "%.${decimals}f", m / 1000.0).replace('.', ',')

@@ -34,8 +34,6 @@ class TerrainScene(
     val minH: Float, val maxH: Float,
     val regionWm: Double, val regionHm: Double   // tamanho da região coberta pela textura (m)
 ) {
-    val widthM get() = (gw - 1) * cell
-    val depthM get() = (gh - 1) * cell
 
     fun worldX(lon: Double) = (Geo.lonToPx(lon, demZoom) - px0) * mpp
     fun worldZ(lat: Double) = (Geo.latToPx(lat, demZoom) - py0) * mpp
@@ -234,10 +232,5 @@ class TerrainScene(
             AppLog.i("mapa", "satélite ${src.dir} z$sz · ${list.size} tiles (${miss} faltando) · textura ${tw}x$th")
             return out
         }
-
-        @Suppress("unused")
-        private fun ceilDiv(a: Double, b: Double) = ceil(a / b).toInt()
-        @Suppress("unused")
-        private fun clampMin(a: Float, b: Float) = min(a, b)
     }
 }

@@ -150,7 +150,8 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
         val c = engine.caps ?: return ui.done(null, "Câmera não está pronta")
         val sub = if (s.astroSub == AstroSub.RASTRO) AstroSub.RASTRO else AstroSub.CEU
         val n = s.astroFrames
-        val sample = if (s.astroHalfRes) 2 else 1
+        // no Céu a meia resolução não vale (o RAW usa o sensor inteiro); fica só no Rastro
+        val sample = if (s.astroHalfRes && sub == AstroSub.RASTRO) 2 else 1
         val expS = minOf(s.astroExposureNs, c.maxExposureNs) / 1e9
         val perSub = maxOf(1, ceil(3.0 / expS).toInt())
         val exif = CameraEngine.exifFromDegrees(engine.jpegOrientation())
@@ -167,7 +168,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
         var stacker: AstroStacker? = null
         var trail: TrailStacker? = null
         // RAW: só no Céu (o rastro não ganha com isso); se a câmera recusar, os quadros chegam em YUV
-        val wantRaw = sub == AstroSub.CEU && s.astroRaw && c.raw && c.rawSize() != null
+        val wantRaw = sub == AstroSub.CEU && c.raw && c.rawSize() != null
         val rawPool = ArrayBlockingQueue<RawSub>(2)
         val rawCurrent = AtomicReference<RawSub?>(null)
         var rawStacker: RawStacker? = null

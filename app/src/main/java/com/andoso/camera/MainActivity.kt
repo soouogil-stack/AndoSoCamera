@@ -746,7 +746,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
                     out += "${settings.astroFrames} ${if (useFastAstro()) "quadros" else "fotos"}" to "frames"
                     out += "≈${Fmt.seconds(astroTotalSec())}" to "frames"
                 }
-                if (settings.astroSub == AstroSub.CEU && settings.astroRaw && c?.raw == true && useFastAstro()) out += "RAW" to "more"
+                if (settings.astroSub == AstroSub.CEU && c?.raw == true) out += "RAW" to "more"
                 val cal = settings.infinityCal[engine.lensKey()] ?: 0f
                 out += (if (cal == 0f) "∞" else "∞+") to "focus"
                 if (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.METEOROS)
@@ -1112,7 +1112,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         if (fast && longFr && settings.astroFrames < frameOpts.first()) settings.astroFrames = frameOpts.first()
         add("frames", Ui.slider(this, if (fast) "Quadros" else "Fotos", frameOpts.size, frameOpts.indexOfFirst { it >= settings.astroFrames }.coerceAtLeast(0),
             { p -> frameOpts[p].toString() }) { p -> settings.astroFrames = frameOpts[p]; updateAstroTotal() })
-        if (shortExp && settings.astroSub != AstroSub.TIMELAPSE) {
+        if (shortExp && settings.astroSub == AstroSub.RASTRO) {
             add("frames", Ui.row(this, Ui.toggle(this, "Fluxo contínuo (rápido)", settings.astroFast) {
                 settings.astroFast = it; buildPanel()
             }))
@@ -1141,11 +1141,11 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             t += Ui.toggle(this, "Realce", settings.astroStretch) { settings.astroStretch = it }
         }
         if (settings.astroSub == AstroSub.TIMELAPSE) t += Ui.toggle(this, "Cauda nas estrelas", settings.astroTrailTail) { settings.astroTrailTail = it }
-        t += Ui.toggle(this, "Meia resolução", settings.astroHalfRes) { settings.astroHalfRes = it; buildPanel() }
+        // no Céu o empilhamento é sempre em RAW e no sensor inteiro: meia resolução, DNG e dark frames só valem nos outros
+        val ceu = settings.astroSub == AstroSub.CEU
+        if (!ceu) t += Ui.toggle(this, "Meia resolução", settings.astroHalfRes) { settings.astroHalfRes = it; buildPanel() }
         t += Ui.toggle(this, "Sem redução de ruído", settings.astroNoiseReductionOff) { settings.astroNoiseReductionOff = it }
-        if (c.raw && settings.astroSub == AstroSub.CEU && useFastAstro())
-            t += Ui.toggle(this, "RAW (mais estrelas)", settings.astroRaw) { settings.astroRaw = it }
-        if (c.raw) t += Ui.toggle(this, "DNG", settings.astroSaveDng) { settings.astroSaveDng = it; engine.reconfigure() }
+        if (c.raw && !ceu) t += Ui.toggle(this, "DNG", settings.astroSaveDng) { settings.astroSaveDng = it; engine.reconfigure() }
         add("more", HorizontalScrollView(this).apply { addView(Ui.row(this@MainActivity, *t.toTypedArray())); isHorizontalScrollBarEnabled = false })
 
         val wbs = listOf(WbPreset.NOITE, WbPreset.DIA, WbPreset.AUTO)
@@ -1153,10 +1153,9 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             settings.astroWb = wbs[it]; engine.refresh()
         }))
         add("focus", focusCalRow(c))
-        add("focus", Ui.row(this,
-            Ui.toggle(this, "Lupa de foco", engine.focusLoupe) { engine.focusLoupe = it; engine.refresh() },
-            Ui.chip(this, "Dark frames") { confirmDarks() }
-        ))
+        val loupe = Ui.toggle(this, "Lupa de foco", engine.focusLoupe) { engine.focusLoupe = it; engine.refresh() }
+        add("focus", if (settings.astroSub == AstroSub.CEU) Ui.row(this, loupe)
+            else Ui.row(this, loupe, Ui.chip(this, "Dark frames") { confirmDarks() }))
         add("timer", timerChoice())
         addHelp(info("🌙 " + MoonPhase.describe()))
     }
@@ -1191,7 +1190,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
 
     private fun updateAstroTotal() {
         val c = engine.caps
-        val fast = c != null && settings.astroFast && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.RASTRO)
+        val fast = useFastAstro()
         val expS = (if (c != null) minOf(settings.astroExposureNs, c.maxExposureNs) else settings.astroExposureNs) / 1e9
         val per = if (fast) expS else expS + settings.astroGapSec + 0.3 // + tempo de gravar cada foto
         val total = (per * settings.astroFrames).toLong()
@@ -1291,7 +1290,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     /** Fluxo contínuo vale a pena quando a exposição por foto é curta (Edge 60 Pro: 1/3 s). */
     private fun useFastAstro(): Boolean {
         val c = engine.caps ?: return false
-        return settings.astroFast && (settings.astroSub == AstroSub.CEU || settings.astroSub == AstroSub.RASTRO)
+        // o Céu sempre usa o fluxo contínuo (é o único caminho com as correções novas); o Rastro ainda deixa escolher
+        return settings.astroSub == AstroSub.CEU || (settings.astroFast && settings.astroSub == AstroSub.RASTRO)
     }
 
     private fun startJob(block: () -> Unit) {

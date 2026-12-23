@@ -14,7 +14,6 @@ import android.widget.TextView
 /** Peças de interface feitas em código (sem XML), no estilo do Ando Só. */
 object Ui {
     const val ACCENT = 0xFFE0A33A.toInt()
-    const val PANEL = 0xB3000000.toInt()
     const val CHIP = 0x33FFFFFF
     const val CHIP_ON = 0xFFE0A33A.toInt()
 

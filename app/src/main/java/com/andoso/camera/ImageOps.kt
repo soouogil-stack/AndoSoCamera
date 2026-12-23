@@ -117,7 +117,6 @@ class SkyRegion(w: Int, h: Int, exifOrientation: Int, horizon: Float) {
         }
     }
     fun weight(x: Int, y: Int): Float = if (byRow) weights[y] else weights[x]
-    val allSky: Boolean = sky.all { it }
 }
 
 data class Star(val x: Float, val y: Float, val flux: Float)

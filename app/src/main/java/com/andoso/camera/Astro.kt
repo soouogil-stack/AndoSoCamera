@@ -448,23 +448,10 @@ object Finishing {
         return (hist.size - 1).toFloat()
     }
 
-    fun percentile(hist: IntArray, total: Int, p: Float): Float {
-        val target = (total * p).toInt()
-        var acc = 0
-        for (v in 0..255) {
-            acc += hist[v]
-            if (acc >= target) return v.toFloat()
-        }
-        return 255f
-    }
-
     /** Miniatura para mostrar o empilhamento ao vivo. */
     fun thumb(bmp: Bitmap, maxSide: Int = 480): Bitmap {
         val sc = maxSide.toFloat() / max(bmp.width, bmp.height)
         return Bitmap.createScaledBitmap(bmp, (bmp.width * sc).toInt().coerceAtLeast(1),
             (bmp.height * sc).toInt().coerceAtLeast(1), true)
     }
-
-    @Suppress("unused")
-    private fun absF(v: Float) = abs(v)
 }

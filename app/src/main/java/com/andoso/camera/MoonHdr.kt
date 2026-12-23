@@ -218,30 +218,6 @@ class LuckyMoon {
     private fun bil(a: Int, b: Int, c: Int, d: Int, x: Float, y: Float): Float =
         a * (1 - x) * (1 - y) + b * x * (1 - y) + c * (1 - x) * y + d * x * y
 
-    /** Máscara de nitidez leve (realça crateras sem criar halo forte). */
-    private fun unsharp(px: IntArray, w: Int, h: Int, amount: Float) {
-        val blur = IntArray(px.size)
-        val r = 2
-        for (y in 0 until h) for (x in 0 until w) {
-            var sr = 0; var sg = 0; var sb = 0; var n = 0
-            for (dy in -r..r) {
-                val yy = y + dy; if (yy < 0 || yy >= h) continue
-                for (dx in -r..r) {
-                    val xx = x + dx; if (xx < 0 || xx >= w) continue
-                    val c = px[yy * w + xx]; sr += ImageOps.r(c); sg += ImageOps.g(c); sb += ImageOps.b(c); n++
-                }
-            }
-            blur[y * w + x] = ImageOps.rgb(sr / n, sg / n, sb / n)
-        }
-        for (i in px.indices) {
-            val c = px[i]; val b = blur[i]
-            px[i] = ImageOps.rgb(
-                (ImageOps.r(c) + amount * (ImageOps.r(c) - ImageOps.r(b))).roundToInt(),
-                (ImageOps.g(c) + amount * (ImageOps.g(c) - ImageOps.g(b))).roundToInt(),
-                (ImageOps.b(c) + amount * (ImageOps.b(c) - ImageOps.b(b))).roundToInt()
-            )
-        }
-    }
 }
 
 /** HDR da Paisagem: junta 3 exposições dando mais peso aos pixels bem expostos de cada uma. */
