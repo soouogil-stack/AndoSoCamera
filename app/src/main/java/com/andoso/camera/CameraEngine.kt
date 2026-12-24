@@ -930,6 +930,8 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
         streaming = false
         streamSink = null
         try { session?.stopRepeating() } catch (_: Exception) {}
+        // descarta os quadros já encomendados (com 10" cada, eram ~30 s parados até a câmera ficar livre)
+        try { session?.abortCaptures() } catch (_: Exception) {}
         try { session?.close() } catch (_: Exception) {}
         session = null
         val done = streamFinish
@@ -941,8 +943,9 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
             yuvReader?.close(); yuvReader = null
             camHandler.post {
                 busy = false
-                createSession()
+                // entrega a captura antes de reabrir o visor: reabrir espera a câmera ficar livre e não pode atrasar a foto
                 done?.invoke(count, cancelled)
+                createSession()
             }
         }
     }
