@@ -278,9 +278,22 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
             },
             onFinish = { count, cancelled ->
                 finished.set(true)
-                if (stalled.get()) {
+                // o app perdeu a câmera no meio (saiu da tela, print, outro app): não é recusa da exposição longa
+                val lost = engine.cameraLostAt >= t0
+                if (lost && count < 3) {
+                    AppLog.i("astro", "captura interrompida: o app perdeu a câmera depois de $count quadros")
+                    engine.proc.execute {
+                        ui.done(null, "Captura interrompida: o app perdeu a câmera (saiu da tela, print ou outro app). " +
+                            "A exposição longa continua ligada: toque no botão de novo e fique no app até a foto ser salva.")
+                    }
+                    current.getAndSet(null)?.let { it.reset(); pool.offer(it) }
+                    rawCurrent.getAndSet(null)?.let { it.reset(); rawPool.offer(it) }
+                    return@startStream
+                }
+                // só desliga a exposição longa se NENHUM quadro longo chegou e a câmera não foi tirada do app
+                if (stalled.get() && !lost && count == 0) {
                     LongExp.set(ctx, false)
-                    if (count < 3) {
+                    run {
                         engine.proc.execute {
                             ui.done(null, "A câmera não aceitou quadros longos em sequência. Voltei o Astro para quadros de 1/3 s: " +
                                 "toque no botão de novo. (Para tentar de novo os longos: Diagnóstico → Testes → Teste da trava.)")

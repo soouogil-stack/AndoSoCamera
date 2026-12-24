@@ -121,6 +121,16 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
     // Trabalho longo (astro, Lua, HDR)
     @Volatile var busy = false
     @Volatile var cancelRequested = false
+    /** Quando o app perdeu a câmera (saiu da tela, print, outro app): não é a câmera recusando exposição longa. */
+    @Volatile var cameraLostAt = 0L
+        private set
+
+    /** O Android tirou a câmera do app: encerra o fluxo na hora (sem esperar o vigia de 45 s). */
+    private fun lostCamera() {
+        cameraLostAt = System.currentTimeMillis()
+        AppLog.i("cam", "o app perdeu a câmera (saiu da tela ou outro app abriu a câmera)")
+        camHandler.post { if (streaming) { cancelRequested = true; finishStream() } }
+    }
 
     // ------------------------------------------------------------------ abrir / fechar
 
@@ -138,10 +148,14 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
             try {
                 mgr.openCamera(id, camExecutor, object : CameraDevice.StateCallback() {
                     override fun onOpened(d: CameraDevice) { device = d; createSession() }
-                    override fun onDisconnected(d: CameraDevice) { d.close(); if (device == d) device = null }
+                    override fun onDisconnected(d: CameraDevice) {
+                        d.close(); if (device == d) device = null
+                        lostCamera()
+                    }
                     override fun onError(d: CameraDevice, error: Int) {
                         d.close(); if (device == d) device = null
                         cb.onError("Erro ao abrir a câmera (código $error)")
+                        lostCamera()
                     }
                 })
             } catch (e: Exception) {

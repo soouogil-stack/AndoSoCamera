@@ -1659,6 +1659,8 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         toast("Teste da trava: ~1,5 min (fotos de 1 s a 32 s), deixe o celular parado")
         Diagnostics.testUnlock(this, engine) { msg ->
             runOnUiThread {
+                // a exposição longa pode ter sido ligada/desligada: reaplica a receita já (barra e painel mostram 10" na hora)
+                if (mode == Mode.ASTRO) { val keep = panelOpen; buildPanel(); panelOpen = keep; applyPanel(); engine.refresh() }
                 AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                     .setTitle("Teste da trava").setMessage(msg).setPositiveButton("OK", null).show()
             }
