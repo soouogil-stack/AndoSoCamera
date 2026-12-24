@@ -94,6 +94,12 @@ class RawStacker(
     private var lin: FloatArray? = null
     private var det: IntArray? = null
     private var sky: SkyRegion? = null
+    /** Horizonte automático: céu e chão decididos pixel a pixel pelo movimento (3.10), não por uma linha reta. */
+    private val motionMode = horizon < 0f
+    private var motion: SkyMotion? = null
+    /** Soma parada (sem girar): é o chão no fim. */
+    private var accFix: FloatArray? = null
+    private var fixN = 0
     private var ref: List<Star>? = null
     private var refTime = 0L
     private var lastGood: Rigid? = null
@@ -209,6 +215,7 @@ class RawStacker(
         if (acc == null) {
             w = sub.w; h = sub.h
             acc = FloatArray(w * h * 3); cnt = ShortArray(w * h); lin = FloatArray(w * h * 3); det = IntArray(w * h)
+            if (motionMode) { motion = SkyMotion(w, h); accFix = FloatArray(w * h * 3) }
             // RAW somado em blocos 2x2: metade da resolução, metade da distância focal em pixels
             fpx = fFull / 2.0
             ccx = if (cxFull > 0) cxFull / 2.0 else w / 2.0
@@ -659,9 +666,26 @@ class RawStacker(
         val reject = added >= 3
         val px = FloatArray(3)
         val o = DoubleArray(2)
+        val fix = accFix
+        if (fix != null) {
+            // soma parada: o chão (mesma recusa de satélite/avião, comparando com a média parada)
+            val fn = fixN.toFloat()
+            for (k in 0 until w * h * 3 step 3) {
+                var r = l[k]; var g = l[k + 1]; var b = l[k + 2]
+                if (reject && fixN >= 2) {
+                    val ml = (fix[k] + 2f * fix[k + 1] + fix[k + 2]) / (4f * fn)
+                    val lv = (r + 2f * g + b) / 4f
+                    if (lv - ml > max(0.05f, ml * 2.5f)) { r = fix[k] / fn; g = fix[k + 1] / fn; b = fix[k + 2] / fn }
+                }
+                fix[k] += r; fix[k + 1] += g; fix[k + 2] += b
+            }
+            fixN++
+            motion?.add(l, t?.let { wp -> { x: Double, y: Double, oo: DoubleArray -> wp.src(x, y, oo) } })
+        }
         for (y in 0 until h) for (x in 0 until w) {
             val i = y * w + x
-            if (t != null && sk.isSky(x, y)) {
+            // com o mapa pelo movimento a soma do céu gira a foto inteira; o chão sai da soma parada no fim
+            if (t != null && (motionMode || sk.isSky(x, y))) {
                 t.src(x.toDouble(), y.toDouble(), o)
                 val sx = o[0]; val sy = o[1]
                 if (sx < 0 || sy < 0 || sx >= w - 1 || sy >= h - 1) continue
@@ -715,17 +739,41 @@ class RawStacker(
     fun result(lightPollution: Boolean, stretch: Boolean): Bitmap? {
         val a = acc ?: return null
         val n = cnt!!
-        val sk = sky!!
+        val line = sky!!
+        val fix = accFix
+        // céu e chão: mapa pelo movimento; se não der para decidir, a linha do horizonte automático (borda suave)
+        val mask: FloatArray? = if (motionMode && fix != null && fixN > 0) {
+            val turn = lastGoodQ?.let { Math.toDegrees(2 * kotlin.math.acos(abs(it[0]).coerceAtMost(1.0))) } ?: 0.0
+            val mm = motion?.buildMask(turn)
+            AppLog.i("raw", "céu e chão pelo movimento: " + (motion?.info ?: "-") + if (mm == null) " → usei a linha do horizonte" else "")
+            mm ?: FloatArray(w * h) { line.weight(it % w, it / w) }
+        } else null
+        motion = null
+        val sk: Sky = if (mask != null) MaskSky(w, mask) else line
+        val skyPct = if (mask != null) (mask.average() * 100).toInt() else (horizonUsed * 100).toInt()
         val m = lin ?: FloatArray(w * h * 3)
+        val fn = max(1, fixN).toFloat()
         for (i in 0 until w * h) {
             val cn = n[i].toInt(); val k = i * 3
+            if (mask != null && fix != null) {
+                // junta: céu da soma que gira, chão da soma parada (borda da soma girada sem dados = parada)
+                val mk = if (cn == 0) 0f else mask[i]
+                val c0 = if (cn == 0) 1f else cn.toFloat()
+                val r = mk * a[k] / c0 + (1 - mk) * fix[k] / fn
+                val g = mk * a[k + 1] / c0 + (1 - mk) * fix[k + 1] / fn
+                val b = mk * a[k + 2] / c0 + (1 - mk) * fix[k + 2] / fn
+                m[k] = ccm[0] * r + ccm[1] * g + ccm[2] * b
+                m[k + 1] = ccm[3] * r + ccm[4] * g + ccm[5] * b
+                m[k + 2] = ccm[6] * r + ccm[7] * g + ccm[8] * b
+                continue
+            }
             if (cn == 0) { m[k] = 0f; m[k + 1] = 0f; m[k + 2] = 0f; continue }
             val r = a[k] / cn; val g = a[k + 1] / cn; val b = a[k + 2] / cn
             m[k] = ccm[0] * r + ccm[1] * g + ccm[2] * b
             m[k + 1] = ccm[3] * r + ccm[4] * g + ccm[5] * b
             m[k + 2] = ccm[6] * r + ccm[7] * g + ccm[8] * b
         }
-        acc = null; cnt = null; det = null
+        acc = null; cnt = null; det = null; accFix = null
         // 1) linear → inteiros (topo do céu em ~3600 de 4080) para tirar o brilho da cidade, ainda em linear
         val topLin = run {
             val hh = IntArray(65536); var t = 0; var q = 0
@@ -787,7 +835,7 @@ class RawStacker(
                 outHi[k + c] = (y * 4080f).roundToInt()
             }
         }
-        AppLog.i("raw", "acabamento: fundo ${"%.4f".format(bgMean)} · ruído ${"%.4f".format(sigma)} · curva k=${"%.0f".format(kS)} · céu ${(horizonUsed * 100).toInt()}%")
+        AppLog.i("raw", "acabamento: fundo ${"%.4f".format(bgMean)} · ruído ${"%.4f".format(sigma)} · curva k=${"%.0f".format(kS)} · céu $skyPct%")
         lin = null
         val out = IntArray(w * h)
         // só converte para 8 bits com pontilhado (o realce já foi feito acima)

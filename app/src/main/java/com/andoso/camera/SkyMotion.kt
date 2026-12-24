@@ -1,0 +1,247 @@
+package com.andoso.camera
+
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+
+/** Onde é céu (gira com as estrelas) e onde é chão (fica parado), com a transição suave. */
+interface Sky {
+    fun isSky(x: Int, y: Int): Boolean
+    /** 1 no céu, 0 no chão, entre os dois na borda. */
+    fun weight(x: Int, y: Int): Float
+}
+
+/** Mapa céu/chão pixel a pixel (resolução cheia da pilha). */
+class MaskSky(private val w: Int, private val mask: FloatArray) : Sky {
+    override fun isSky(x: Int, y: Int) = mask[y * w + x] > 0.5f
+    override fun weight(x: Int, y: Int) = mask[y * w + x]
+}
+
+/**
+ * Separa céu e chão pelo movimento, sem linha reta: durante a captura guarda, em meia resolução, quanto os
+ * contornos de cada pixel variam de quadro em quadro em duas somas — uma girando com o céu, outra parada.
+ * Onde a soma parada varia menos é chão (casa, árvore, poste); onde a que gira varia menos é céu (estrelas).
+ * Onde nenhuma das duas tem contorno (céu liso, parede lisa) decide quem envolve a região: o que está ligado ao
+ * céu sem atravessar chão é céu; parede cercada pelas bordas do prédio é chão.
+ * Testado com 3 DNGs do prédio (24/12 04:40–04:45): prédio, chaminé, andaime e árvores ficaram como chão.
+ */
+class SkyMotion(private val w: Int, private val h: Int) {
+    private val sw = w / 2
+    private val sh = h / 2
+    private val n2 = sw * sh
+    private val s1Sky = FloatArray(n2); private val s2Sky = FloatArray(n2)
+    private val s1Fix = FloatArray(n2); private val s2Fix = FloatArray(n2)
+    private val bufA = FloatArray(n2); private val bufB = FloatArray(n2); private val tmp = FloatArray(n2)
+    var subs = 0; private set
+
+    /** Luz em meia resolução → contornos (log tira o clarear do céu, o passa-alta tira o fundo). */
+    private fun structure(dst: FloatArray) {
+        // dst chega com a luz; sai com o contorno
+        for (i in 0 until n2) dst[i] = ln(dst[i] * 959f + 20f)
+        dst.copyInto(tmp)
+        repeat(3) { boxBlur(tmp, sw, sh, 3) }      // ~gaussiana de 3,5 px (≈ 7 px na pilha)
+        for (i in 0 until n2) dst[i] -= tmp[i]
+        // blur leve igual nas duas somas: a soma que gira não leva vantagem pela interpolação do giro
+        boxBlur(dst, sw, sh, 1)
+    }
+
+    /** [src] leva um ponto da referência à sub-pilha (giro do céu); null = ainda sem giro. */
+    fun add(l: FloatArray, src: ((Double, Double, DoubleArray) -> Unit)?) {
+        for (y in 0 until sh) for (x in 0 until sw) {
+            val k = ((2 * y) * w + 2 * x) * 3
+            bufA[y * sw + x] = (lumAt(l, k) + lumAt(l, k + 3) + lumAt(l, k + w * 3) + lumAt(l, k + w * 3 + 3)) / 4f
+        }
+        structure(bufA)
+        // a soma que gira lê os mesmos contornos no lugar para onde o céu foi (borda: repete a beirada)
+        if (src == null) bufA.copyInto(bufB) else {
+            val o = DoubleArray(2)
+            for (y in 0 until sh) for (x in 0 until sw) {
+                src(2.0 * x + 0.5, 2.0 * y + 0.5, o)
+                val gx = ((o[0] - 0.5) / 2.0).coerceIn(0.0, sw - 1.001); val gy = ((o[1] - 0.5) / 2.0).coerceIn(0.0, sh - 1.001)
+                val x0 = gx.toInt(); val y0 = gy.toInt()
+                val fx = (gx - x0).toFloat(); val fy = (gy - y0).toFloat()
+                val j = y0 * sw + x0
+                bufB[y * sw + x] = (bufA[j] * (1 - fx) + bufA[j + 1] * fx) * (1 - fy) + (bufA[j + sw] * (1 - fx) + bufA[j + sw + 1] * fx) * fy
+            }
+        }
+        for (i in 0 until n2) {
+            val f = bufA[i]; val s = bufB[i]
+            s1Fix[i] += f; s2Fix[i] += f * f
+            s1Sky[i] += s; s2Sky[i] += s * s
+        }
+        subs++
+    }
+
+    private fun lumAt(l: FloatArray, k: Int) = (l[k] + 2f * l[k + 1] + l[k + 2]) / 4f
+
+    var info = ""; private set
+
+    /**
+     * Mapa céu/chão em resolução cheia (1 céu, 0 chão), ou null quando não dá para decidir
+     * (poucas sub-pilhas, céu quase não girou, nenhuma estrela mostrou onde é céu).
+     */
+    fun buildMask(skyTurnDeg: Double, minSubs: Int = 4): FloatArray? {
+        if (subs < minSubs) { info = "poucas sub-pilhas ($subs)"; return null }
+        if (skyTurnDeg < 0.3) { info = "o céu girou pouco (${"%.2f".format(skyTurnDeg)}°)"; return null }
+        val nn = subs.toFloat()
+        val vf = bufA; val vs = bufB
+        for (i in 0 until n2) {
+            val mf = s1Fix[i] / nn; val ms = s1Sky[i] / nn
+            vf[i] = max(0f, s2Fix[i] / nn - mf * mf)
+            vs[i] = max(0f, s2Sky[i] / nn - ms * ms)
+        }
+        repeat(3) { boxBlur(vf, sw, sh, 2); boxBlur(vs, sw, sh, 2) }
+        // ruído típico: mediana do menor dos dois
+        val sample = FloatArray((n2 + 6) / 7)
+        var c = 0; var i = 0
+        while (i < n2 && c < sample.size) { sample[c++] = min(vf[i], vs[i]); i += 7 }
+        sample.sort()
+        val eps = max(1e-9f, sample[c / 2])
+        // evidência por pixel: 1 céu, 2 chão, 0 sem contorno para decidir
+        val ev = ByteArray(n2)
+        for (p in 0 until n2) {
+            val r = (vf[p] + eps) / (vs[p] + eps)
+            ev[p] = when {
+                r > 1.6f && vf[p] > 3 * eps -> 1
+                r < 0.6f && vs[p] > 3 * eps -> 2
+                else -> 0
+            }
+        }
+        // blocos de 8 px (≈ 16 px na pilha)
+        val b = 8; val bw = sw / b; val bh = sh / b; val nb = bw * bh
+        val lab = ByteArray(nb)
+        for (by in 0 until bh) for (bx in 0 until bw) {
+            var ns = 0; var ng = 0
+            for (yy in by * b until (by + 1) * b) for (xx in bx * b until (bx + 1) * b) {
+                when (ev[yy * sw + xx].toInt()) { 1 -> ns++; 2 -> ng++ }
+            }
+            val tot = b * b
+            lab[by * bw + bx] = if (ng > 0.35f * tot) 2 else if (ns > 0.35f * tot) 1 else 0
+        }
+        if (lab.none { it.toInt() == 1 }) { info = "nenhuma estrela mostrou onde é céu"; return null }
+        // o chão (engordado 1 bloco) é barreira; o que está ligado ao céu sem atravessá-la é céu
+        val barrier = BooleanArray(nb)
+        for (by in 0 until bh) for (bx in 0 until bw) if (lab[by * bw + bx].toInt() == 2) {
+            for (dy in -1..1) for (dx in -1..1) {
+                val yy = by + dy; val xx = bx + dx
+                if (yy in 0 until bh && xx in 0 until bw) barrier[yy * bw + xx] = true
+            }
+        }
+        val skyB = BooleanArray(nb)
+        val queue = IntArray(nb)
+        val seen = BooleanArray(nb)
+        for (start in 0 until nb) {
+            if (seen[start] || barrier[start]) continue
+            // um pedaço ligado: vira céu se tiver algum bloco com estrela
+            var qh = 0; var qt = 0; queue[qt++] = start; seen[start] = true
+            var hasSky = false
+            while (qh < qt) {
+                val q = queue[qh++]
+                if (lab[q].toInt() == 1) hasSky = true
+                val qx = q % bw; val qy = q / bw
+                for ((dx, dy) in NEIGHBORS) {
+                    val xx = qx + dx; val yy = qy + dy
+                    if (xx !in 0 until bw || yy !in 0 until bh) continue
+                    val nq = yy * bw + xx
+                    if (!seen[nq] && !barrier[nq]) { seen[nq] = true; queue[qt++] = nq }
+                }
+            }
+            if (hasSky) for (t in 0 until qt) skyB[queue[t]] = true
+        }
+        // devolve ao céu a faixa da barreira que não é chão de verdade
+        val grown = skyB.copyOf()
+        for (by in 0 until bh) for (bx in 0 until bw) if (skyB[by * bw + bx]) {
+            for (dy in -1..1) for (dx in -1..1) {
+                val yy = by + dy; val xx = bx + dx
+                if (yy in 0 until bh && xx in 0 until bw && lab[yy * bw + xx].toInt() != 2) grown[yy * bw + xx] = true
+            }
+        }
+        // chão de verdade encosta na borda da foto ou é grande; mancha solta no céu (nuvem andando, ponto parado) é céu
+        java.util.Arrays.fill(seen, false)
+        for (start in 0 until nb) {
+            if (seen[start] || grown[start]) continue
+            var qh = 0; var qt = 0; queue[qt++] = start; seen[start] = true
+            var touches = false
+            while (qh < qt) {
+                val q = queue[qh++]
+                val qx = q % bw; val qy = q / bw
+                if (qx == 0 || qy == 0 || qx == bw - 1 || qy == bh - 1) touches = true
+                for ((dx, dy) in NEIGHBORS) {
+                    val xx = qx + dx; val yy = qy + dy
+                    if (xx !in 0 until bw || yy !in 0 until bh) continue
+                    val nq = yy * bw + xx
+                    if (!seen[nq] && !grown[nq]) { seen[nq] = true; queue[qt++] = nq }
+                }
+            }
+            if (!touches && qt < 0.01f * nb) for (t in 0 until qt) grown[queue[t]] = true
+        }
+        // meia resolução: blocos, e perto da borda céu/chão vale o pixel
+        val m = tmp
+        for (y in 0 until sh) for (x in 0 until sw) {
+            val bx = min(bw - 1, x / b); val by = min(bh - 1, y / b)
+            m[y * sw + x] = if (grown[by * bw + bx]) 1f else 0f
+        }
+        val near = vs   // reaproveita: distância à borda dos blocos
+        for (y in 0 until sh) for (x in 0 until sw) {
+            val bx = min(bw - 1, x / b); val by = min(bh - 1, y / b)
+            val me = grown[by * bw + bx]
+            var edge = false
+            loop@ for (dy in -2..2) for (dx in -2..2) {
+                val xx = bx + dx; val yy = by + dy
+                if (xx in 0 until bw && yy in 0 until bh && grown[yy * bw + xx] != me) { edge = true; break@loop }
+            }
+            near[y * sw + x] = if (edge) 1f else 0f
+        }
+        for (p in 0 until n2) if (near[p] > 0f) {
+            when (ev[p].toInt()) { 1 -> m[p] = 1f; 2 -> m[p] = 0f }
+        }
+        // limpa pontinhos (maioria em 5x5) e suaviza a borda (~3 px na pilha)
+        boxBlur(m, sw, sh, 2)
+        for (p in 0 until n2) m[p] = if (m[p] > 0.5f) 1f else 0f
+        boxBlur(m, sw, sh, 1); boxBlur(m, sw, sh, 1)
+        // resolução cheia (bilinear)
+        val full = FloatArray(w * h)
+        for (y in 0 until h) {
+            val gy = ((y - 0.5f) / 2f).coerceIn(0f, sh - 1.001f); val y0 = gy.toInt(); val ty = gy - y0
+            for (x in 0 until w) {
+                val gx = ((x - 0.5f) / 2f).coerceIn(0f, sw - 1.001f); val x0 = gx.toInt(); val tx = gx - x0
+                val k = y0 * sw + x0
+                full[y * w + x] = (m[k] * (1 - tx) + m[k + 1] * tx) * (1 - ty) + (m[k + sw] * (1 - tx) + m[k + sw + 1] * tx) * ty
+            }
+        }
+        val skyFrac = full.average()
+        val groundBlocks = grown.count { !it }
+        info = "${(skyFrac * 100).toInt()}% céu · $groundBlocks blocos de chão"
+        return full
+    }
+
+    private companion object {
+        val NEIGHBORS = arrayOf(1 to 0, -1 to 0, 0 to 1, 0 to -1)
+    }
+}
+
+/** Média móvel separável (borda repetida), no próprio vetor. */
+internal fun boxBlur(a: FloatArray, w: Int, h: Int, r: Int) {
+    if (r <= 0) return
+    val line = FloatArray(max(w, h))
+    val d = 2 * r + 1
+    for (y in 0 until h) {
+        val o = y * w
+        var s = 0f
+        for (k in -r..r) s += a[o + k.coerceIn(0, w - 1)]
+        for (x in 0 until w) {
+            line[x] = s / d
+            s += a[o + (x + r + 1).coerceAtMost(w - 1)] - a[o + (x - r).coerceAtLeast(0)]
+        }
+        for (x in 0 until w) a[o + x] = line[x]
+    }
+    for (x in 0 until w) {
+        var s = 0f
+        for (k in -r..r) s += a[k.coerceIn(0, h - 1) * w + x]
+        for (y in 0 until h) {
+            line[y] = s / d
+            s += a[(y + r + 1).coerceAtMost(h - 1) * w + x] - a[(y - r).coerceAtLeast(0) * w + x]
+        }
+        for (y in 0 until h) a[y * w + x] = line[y]
+    }
+}

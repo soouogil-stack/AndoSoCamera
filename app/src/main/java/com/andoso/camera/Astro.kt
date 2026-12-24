@@ -256,7 +256,7 @@ object Finishing {
      * 2) realça o céu com ganho limitado (no máximo ~5x, para não inventar faixas);
      * 3) volta para 8 bits com um pontilhado leve, que some com os degraus.
      */
-    fun finish(m: IntArray, w: Int, h: Int, sky: SkyRegion, lightPollution: Boolean, stretch: Boolean, out: IntArray) {
+    fun finish(m: IntArray, w: Int, h: Int, sky: Sky, lightPollution: Boolean, stretch: Boolean, out: IntArray) {
         if (lightPollution) removeGradient(m, w, h, sky)
         val lut = if (stretch) stretchLuts(m, w, h, sky) else null
         var seed = 0x2545F491
@@ -278,7 +278,7 @@ object Finishing {
         }
     }
 
-    fun removeGradient(m: IntArray, w: Int, h: Int, sky: SkyRegion) {
+    fun removeGradient(m: IntArray, w: Int, h: Int, sky: Sky) {
         // a vinheta da lente já chega corrigida (curva medida): a grade só acompanha o brilho da cidade no céu
         val gx = 16
         val gy = max(8, (gx * h + w / 2) / w)
@@ -412,7 +412,7 @@ object Finishing {
     }
 
     /** Níveis do céu: ponto preto por canal (tira a cor da cidade), ganho comum e limitado, curva suave. */
-    private fun stretchLuts(m: IntArray, w: Int, h: Int, sky: SkyRegion): Array<IntArray>? {
+    private fun stretchLuts(m: IntArray, w: Int, h: Int, sky: Sky): Array<IntArray>? {
         val bins = MAXV + 1
         val hist = Array(4) { IntArray(bins) }
         var total = 0

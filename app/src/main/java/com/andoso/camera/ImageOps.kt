@@ -76,7 +76,7 @@ object ImageOps {
 }
 
 /** Define qual parte da foto é céu (alinha estrelas) e qual é chão (fica parado). */
-class SkyRegion(w: Int, h: Int, exifOrientation: Int, horizon: Float) {
+class SkyRegion(w: Int, h: Int, exifOrientation: Int, horizon: Float) : Sky {
     private val byRow: Boolean
     private val sky: BooleanArray
 
@@ -96,7 +96,7 @@ class SkyRegion(w: Int, h: Int, exifOrientation: Int, horizon: Float) {
         }
     }
 
-    fun isSky(x: Int, y: Int): Boolean = if (byRow) sky[y] else sky[x]
+    override fun isSky(x: Int, y: Int): Boolean = if (byRow) sky[y] else sky[x]
 
     /**
      * 1 no céu, 0 no chão. A transição (~6% da altura) fica toda do lado do chão: o céu logo acima dos telhados,
@@ -116,7 +116,7 @@ class SkyRegion(w: Int, h: Int, exifOrientation: Int, horizon: Float) {
             }
         }
     }
-    fun weight(x: Int, y: Int): Float = if (byRow) weights[y] else weights[x]
+    override fun weight(x: Int, y: Int): Float = if (byRow) weights[y] else weights[x]
 }
 
 data class Star(val x: Float, val y: Float, val flux: Float)
