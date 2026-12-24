@@ -113,6 +113,25 @@ class RawStacker(
     private var lastGoodQMin = 0.0
     /** O céu gira em volta do polo 360° por dia sideral = 0,2507° por minuto, para qualquer lado que se aponte. */
     private val SKY_DEG_PER_MIN = 0.2507
+    /** Primeira medida boa pela esfera: serve de régua quando o celular levou uma pancada logo depois do 1º quadro. */
+    private var anchorQ: DoubleArray? = null
+    private var anchorMin = 0.0
+    /** Ângulo (graus) do giro que leva a medida [a] até a [b]. */
+    private fun relAngle(a: DoubleArray, b: DoubleArray): Double {
+        val d = abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).coerceAtMost(1.0)
+        return Math.toDegrees(2 * kotlin.math.acos(d))
+    }
+    /** O giro bate com a velocidade do céu desde o 1º quadro — ou desde a primeira medida boa
+     *  (uma pancada no celular logo no começo soma um giro fixo em todas as medidas: 24/12 04:11). */
+    private fun rateOk(sp: DoubleArray, ang: Double, minutes: Double): Boolean {
+        val e = SKY_DEG_PER_MIN * minutes
+        if (abs(ang - e) <= maxOf(0.05, 0.25 * e)) return true
+        val aq = anchorQ ?: return false
+        val dt = minutes - anchorMin
+        if (dt < 0.5) return false   // antes disso um giro parado (telhado) e o do céu ainda ficam perto demais
+        val er = SKY_DEG_PER_MIN * dt
+        return abs(relAngle(aq, sp) - er) <= maxOf(0.05, 0.25 * er)
+    }
     var sphereUsed = 0; private set
 
     // --- pontos parados (luz de poste, grade, fio): não são estrelas ---
@@ -245,12 +264,12 @@ class RawStacker(
                 // a velocidade do céu é conhecida (0,25°/min): medida muito fora dela é falsa, mesmo no começo
                 // (ex.: 0,02° quando o esperado era 0,11° = agarrou o telhado; antes o app aprendia a velocidade
                 // com essas primeiras medidas erradas e depois recusava as certas — riscos em 23/12 21:35)
-                else if (ang != null && minutes >= 0.25 &&
-                    abs(ang - SKY_DEG_PER_MIN * minutes) > maxOf(0.05, 0.25 * SKY_DEG_PER_MIN * minutes)) {
+                else if (ang != null && sp != null && minutes >= 0.25 && !rateOk(sp, ang, minutes)) {
                     t = null; how = "giro fora da velocidade do céu (${"%.2f".format(ang)}°, esperado ${"%.2f".format(SKY_DEG_PER_MIN * minutes)}°)"
                 }
                 else if (sp != null) {
                     warp = SphereWarp(quatToMat(sp), fpx, ccx, ccy); lastGoodQ = sp; lastGoodQMin = minutes
+                    if (anchorQ == null && minutes > 0.1) { anchorQ = sp; anchorMin = minutes }
                     sphereUsed++; how = "esfera · ${"%.2f".format(ang)}°"
                 }
                 // alinhamento simples (sem esfera): depois que a esfera já funcionou, ou girando ao contrário
