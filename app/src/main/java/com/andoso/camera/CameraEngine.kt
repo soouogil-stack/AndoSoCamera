@@ -52,8 +52,6 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
         fun onRecordingChanged(recording: Boolean)
         fun onSaved(uri: Uri?, message: String)
         fun onError(message: String)
-        /** Aviso que não é erro (ex.: a câmera terminando os quadros longos antes de reabrir o visor). */
-        fun onInfo(message: String)
     }
 
     val mgr: CameraManager = ctx.getSystemService(CameraManager::class.java)
@@ -126,6 +124,9 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
     /** Quando o app perdeu a câmera (saiu da tela, print, outro app): não é a câmera recusando exposição longa. */
     /** Depois de uma captura com quadros longos, esperando a câmera ficar livre para reabrir o visor. */
     @Volatile var draining = false
+        private set
+    /** Até quando (relógio do sistema) o visor fica fechado esperando a câmera. */
+    @Volatile var drainingUntil = 0L
         private set
     @Volatile var cameraLostAt = 0L
         private set
@@ -209,6 +210,7 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
         (mode == Mode.ASTRO && settings.astroSaveDng)
 
     private fun createSession() {
+        if (draining) return   // a câmera ainda termina quadros longos; o visor reabre sozinho quando ela ficar livre
         val d = device ?: return
         val c = caps ?: return
         val st = previewTexture ?: return
@@ -947,21 +949,20 @@ class CameraEngine(private val ctx: Context, val settings: Settings, private val
         imgHandler.post {
             yuvReader?.close(); yuvReader = null
             camHandler.post {
+                // com quadros longos a câmera ainda termina os que já estavam no sensor (até ~3 × a exposição);
+                // reabrir o visor antes disso dava "Error waiting to drain" e "Falha ao configurar" (24/12 02:59).
+                // A captura em si já acabou: o app sai do modo "capturando" e mostra a contagem até o visor voltar.
+                val exp = settings.astroExposureNs
+                val waitMs = if (exp > 2_000_000_000L) (exp / 1_000_000L * 3 + 2_000L).coerceAtMost(100_000L) else 0L
+                if (waitMs > 0) {
+                    draining = true; drainingUntil = System.currentTimeMillis() + waitMs
+                    AppLog.i("cam", "esperando a câmera terminar os quadros longos (${waitMs / 1000} s) para reabrir o visor")
+                }
+                busy = false
                 // entrega a captura antes de reabrir o visor: reabrir espera a câmera ficar livre e não pode atrasar a foto
                 done?.invoke(count, cancelled)
-                // com quadros longos a câmera ainda termina os que já estavam no sensor (até ~3 × a exposição);
-                // reabrir o visor antes disso dava "Error waiting to drain" e "Falha ao configurar" (24/12 02:59)
-                val exp = settings.astroExposureNs
-                if (exp > 2_000_000_000L) {
-                    val waitMs = (exp / 1_000_000L * 3 + 2_000L).coerceAtMost(100_000L)
-                    AppLog.i("cam", "esperando a câmera terminar os quadros longos (${waitMs / 1000} s) para reabrir o visor")
-                    cb.onInfo("Foto pronta. A câmera ainda está terminando os quadros longos: o visor volta em uns ${waitMs / 1000} s.")
-                    draining = true
-                    camHandler.postDelayed({ draining = false; busy = false; createSession() }, waitMs)
-                } else {
-                    busy = false
-                    createSession()
-                }
+                if (waitMs > 0) camHandler.postDelayed({ draining = false; createSession() }, waitMs)
+                else createSession()
             }
         }
     }

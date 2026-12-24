@@ -1376,9 +1376,6 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         AppLog.e("cam", message)
     }
 
-    override fun onInfo(message: String) {
-        runOnUiThread { toast(message) }
-    }
 
     override fun progress(text: String) {
         runOnUiThread { jobBox.visibility = View.VISIBLE; jobText.text = text; updateShutter(); if (recipeHost.visibility == View.VISIBLE) updateChrome() }
@@ -1394,8 +1391,27 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
             if (uri != null) { lastUri = uri; loadThumb(uri) }
             updateShutter()
             main.postDelayed({ updateChrome() }, 400)
-            main.postDelayed({ if (!engine.busy) jobBox.visibility = View.GONE }, 5000)
+            if (engine.draining) showDraining(message)
+            else main.postDelayed({ if (!engine.busy) jobBox.visibility = View.GONE }, 5000)
         }
+    }
+
+    /** Foto salva, mas a câmera ainda termina os quadros longos: deixa a foto na tela com a contagem até o visor voltar. */
+    private fun showDraining(message: String) {
+        val tick = object : Runnable {
+            override fun run() {
+                if (engine.draining) {
+                    val s = ((engine.drainingUntil - System.currentTimeMillis()) / 1000).coerceAtLeast(0)
+                    jobBox.visibility = View.VISIBLE
+                    jobText.text = "✓ $message\nA câmera está terminando os quadros longos: o visor volta em $s s."
+                    main.postDelayed(this, 1000)
+                } else {
+                    jobText.text = "✓ $message"
+                    main.postDelayed({ if (!engine.busy && !engine.draining) jobBox.visibility = View.GONE }, 3000)
+                }
+            }
+        }
+        tick.run()
     }
 
     // ------------------------------------------------------------------ miniatura e galeria
