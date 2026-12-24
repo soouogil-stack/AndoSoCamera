@@ -226,7 +226,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
             engine.proc.execute {
                 try {
                     guard(ui) {
-                        val st = rawStacker ?: RawStacker(c.ch, engine.lastResult, exif, s.horizonForStack).also { it.expectedSubs = (n + perSub - 1) / perSub; rawStacker = it }
+                        val st = rawStacker ?: RawStacker(c.ch, engine.lastResult, exif, s.horizonForStack).also { rawStacker = it }
                         st.add(a)
                         ui.preview(st.preview())
                         ui.progress("RAW · quadros ${frames.get()}/$n · sub-pilhas ${st.added} (${st.rejected} rejeitadas) · ${st.lastInfo}")

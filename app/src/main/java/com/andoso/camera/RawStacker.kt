@@ -61,9 +61,6 @@ class RawSub(val w: Int, val h: Int) {
  * pelas estrelas e somadas em ponto flutuante; a cor (balanço de branco + matriz da câmera) e o realce
  * só entram no fim. Resultado em meia resolução (~6 MP), salvo como JPG comum.
  */
-private const val FP_SCALE = 16384f
-private const val FP_OFF = 4096f
-
 class RawStacker(
     ch: CameraCharacteristics,
     result: TotalCaptureResult?,
@@ -106,9 +103,6 @@ class RawStacker(
     private var hot: BooleanArray? = null
     var horizonUsed = 0f; private set
 
-    /** Quantas sub-pilhas a captura deve ter (para dividir o padrão do sensor em 8 grupos ao longo do tempo). */
-    var expectedSubs = 68
-
     // --- geometria da lente: para alinhar girando a "esfera do céu" (cantos sem vírgula) ---
     private val fFull: Double
     private val cxFull: Double
@@ -128,12 +122,6 @@ class RawStacker(
     private var stillCount: IntArray? = null
     private val fixedPts = ArrayList<Star>()
 
-    // --- padrão fixo do sensor: médias de grupos de sub-pilhas SEM alinhar (as estrelas andam, o padrão não) ---
-    private val fpGroups = ArrayList<ShortArray>()
-    private var fpTemp: FloatArray? = null
-    private var fpTempN = 0
-    private var seen = 0
-    private val warps = ArrayList<Warp?>()
     /** Correção de vinheta do sensor (o RAW vem sem ela): ganhos por canal numa grade pequena. */
     private var shade: Array<FloatArray>? = null
     private var shadeW = 0; private var shadeH = 0
@@ -212,13 +200,16 @@ class RawStacker(
         }
         if (sub.w != w || sub.h != h) { rejected++; return false }
         val l = lin!!; val s = sub.sum; val n = sub.count.toFloat()
-        // linear 0..1 (G tem dois pixels por bloco) com o balanço de branco
+        // linear 0..1 (G tem dois pixels por bloco) com o balanço de branco. Luz estourada no sensor fica no
+        // teto de todas as cores (o do canal de menor ganho): sem isso o balanço multiplica o vermelho e o azul
+        // e o branco estourado vira magenta (DNG das luzes da cidade, 23/12)
+        val top = minOf(gains[0], minOf(gains[1], gains[2]))
         for (c in 0..2) {
             val div = n * range * (if (c == 1) 2f else 1f)
             val bl = n * black[c]
             val g = gains[c]
             var i = c
-            while (i < l.size) { l[i] = (s[i] - bl) / div * g; i += 3 }
+            while (i < l.size) { l[i] = min((s[i] - bl) / div * g, top); i += 3 }
         }
         applyShading(l)
         applyLensCurve(l)
@@ -228,8 +219,6 @@ class RawStacker(
         }
         trackHot(l)
         fixHot(l)
-        keepForPattern(l)
-        seen++
         val all = detectStars(l)
         val r0 = ref
         if (r0 == null) {
@@ -422,7 +411,10 @@ class RawStacker(
             sig[(by * bxN + bx) * 3 + c] = 1.4826f * samp[k / 2] + 1e-6f
         }
         val m = BooleanArray(w * h)
+        val sk = sky!!
         for (y in 1 until h - 1) for (x in 1 until w - 1) {
+            // só no céu: no chão, janelas e luzes da cidade parecem pixel quente (12 mil no DNG de 23/12) e não giram
+            if (!sk.isSky(x, y)) continue
             val i = (y * w + x) * 3
             val sb = ((y / B) * bxN + x / B) * 3
             var spike = 0; var calm = 0
@@ -645,119 +637,8 @@ class RawStacker(
     private fun withoutFixed(list: List<Star>): List<Star> =
         if (fixedPts.isEmpty()) list else list.filter { st -> fixedPts.none { kotlin.math.abs(it.x - st.x) < 2.5f && kotlin.math.abs(it.y - st.y) < 2.5f } }
 
-    /** Soma a sub-pilha (sem alinhar) no grupo atual do padrão do sensor; fecha o grupo a cada ~1/8 da captura. */
-    private fun keepForPattern(l: FloatArray) {
-        if (fpGroups.size >= 8) return
-        val per = max(1, expectedSubs / 8)
-        val t = fpTemp ?: FloatArray(l.size).also { fpTemp = it }
-        for (i in l.indices) t[i] += l[i]
-        fpTempN++
-        if (fpTempN >= per) {
-            fpGroups += ShortArray(l.size) { i -> (t[i] / fpTempN * FP_SCALE + FP_OFF).roundToInt().coerceIn(0, 32767).toShort() }
-            t.fill(0f); fpTempN = 0
-            if (fpGroups.size >= 8) fpTemp = null
-        }
-    }
-
-    /**
-     * Padrão fixo do sensor como ele ficou NA SOMA: mediana (média do meio) dos grupos sem alinhar → só o detalhe fino
-     * (tira o fundo suave) → sem estrelas (corta o que for forte) → levado pelos mesmos giros das sub-pilhas, em média.
-     * Sem isto o padrão gira junto com o céu e vira um "arranhado" fino no fundo.
-     */
-    private fun patternInStack(): FloatArray? {
-        val g = fpGroups
-        if (g.size < 5 || warps.isEmpty()) { fpGroups.clear(); fpTemp = null; return null }
-        val nGroups = g.size
-        val nP = w * h * 3
-        val p = FloatArray(nP)
-        val v = IntArray(g.size)
-        val lo = g.size / 4; val hi = g.size - lo
-        for (q in 0 until nP) {
-            for (k in g.indices) v[k] = g[k][q].toInt()
-            // ordenação curta (no máximo 8 valores)
-            for (i in 1 until v.size) { val x = v[i]; var j = i - 1; while (j >= 0 && v[j] > x) { v[j + 1] = v[j]; j-- }; v[j + 1] = x }
-            var sum = 0; for (k in lo until hi) sum += v[k]
-            p[q] = (sum.toFloat() / (hi - lo) - FP_OFF) / FP_SCALE
-        }
-        fpGroups.clear(); fpTemp = null
-        // passa-alta: tira a média local (caixa de 17 px) para ficar só o padrão fino
-        val blur = FloatArray(nP)
-        val rad = 8
-        val row = FloatArray(w * 3)
-        for (y in 0 until h) {
-            for (c in 0..2) {
-                var acc = 0f; var cntA = 0
-                for (x in -rad..rad) if (x in 0 until w) { acc += p[(y * w + x) * 3 + c]; cntA++ }
-                for (x in 0 until w) {
-                    row[x * 3 + c] = acc / cntA
-                    val xo = x - rad; val xi = x + rad + 1
-                    if (xo >= 0) { acc -= p[(y * w + xo) * 3 + c]; cntA-- }
-                    if (xi < w) { acc += p[(y * w + xi) * 3 + c]; cntA++ }
-                }
-            }
-            System.arraycopy(row, 0, blur, y * w * 3, w * 3)
-        }
-        val col = FloatArray(h)
-        for (x in 0 until w) for (c in 0..2) {
-            var acc = 0f; var cntA = 0
-            for (y in -rad..rad) if (y in 0 until h) { acc += blur[(y * w + x) * 3 + c]; cntA++ }
-            for (y in 0 until h) {
-                col[y] = acc / cntA
-                val yo = y - rad; val yi = y + rad + 1
-                if (yo >= 0) { acc -= blur[(yo * w + x) * 3 + c]; cntA-- }
-                if (yi < h) { acc += blur[(yi * w + x) * 3 + c]; cntA++ }
-            }
-            for (y in 0 until h) blur[(y * w + x) * 3 + c] = col[y]
-        }
-        for (q in 0 until nP) p[q] -= blur[q]
-        // tamanho típico do padrão; o que passa de 4x é estrela lenta ou luz: não mexe
-        val samp = FloatArray((nP + 96) / 97) { kotlin.math.abs(p[(it * 97).coerceAtMost(nP - 1)]) }
-        samp.sort()
-        val sig = max(1e-7f, 1.4826f * samp[samp.size / 2])
-        // pico forte e ISOLADO numa cor = pixel quente (fica no padrão para ser tirado); pico com vizinhos = luz/estrela (não mexe)
-        val keepSpike = BooleanArray(nP)
-        for (y in 1 until h - 1) for (x in 1 until w - 1) for (c in 0..2) {
-            val q = (y * w + x) * 3 + c
-            if (p[q] <= 4f * sig) continue
-            val lim = 2f * sig
-            if (p[q - 3] < lim && p[q + 3] < lim && p[q - w * 3] < lim && p[q + w * 3] < lim) keepSpike[q] = true
-        }
-        var spikes = 0
-        for (q in 0 until nP) if (kotlin.math.abs(p[q]) > 4f * sig) { if (keepSpike[q]) spikes++ else p[q] = 0f }
-        // como o padrão ficou na soma: média de até 8 giros representativos, pesados pelo número de sub-pilhas
-        val out = FloatArray(nP)
-        val groups = min(8, warps.size)
-        val sk = sky!!
-        val o = DoubleArray(2)
-        var wt = 0.0
-        val reps = (0 until groups).map { gi ->
-            val a0 = gi * warps.size / groups; val a1 = (gi + 1) * warps.size / groups
-            Pair(warps[(a0 + a1) / 2], (a1 - a0).toFloat())
-        }
-        for ((wp, wgt) in reps) {
-            wt += wgt
-            for (y in 0 until h) for (x in 0 until w) {
-                val k = (y * w + x) * 3
-                if (wp == null || !sk.isSky(x, y)) { out[k] += wgt * p[k]; out[k + 1] += wgt * p[k + 1]; out[k + 2] += wgt * p[k + 2]; continue }
-                wp.src(x.toDouble(), y.toDouble(), o)
-                val sx = o[0]; val sy = o[1]
-                if (sx < 0 || sy < 0 || sx >= w - 1 || sy >= h - 1) continue
-                val x0 = sx.toInt(); val y0 = sy.toInt()
-                val fx = (sx - x0).toFloat(); val fy = (sy - y0).toFloat()
-                val j = (y0 * w + x0) * 3
-                val w00 = (1 - fx) * (1 - fy); val w10 = fx * (1 - fy); val w01 = (1 - fx) * fy; val w11 = fx * fy
-                for (ch in 0..2) out[k + ch] += wgt * (p[j + ch] * w00 + p[j + 3 + ch] * w10 + p[j + w * 3 + ch] * w01 + p[j + w * 3 + 3 + ch] * w11)
-            }
-        }
-        val inv = (1.0 / wt).toFloat()
-        for (q in 0 until nP) out[q] *= inv
-        AppLog.i("raw", "padrão do sensor tirado ($nGroups grupos · ${"%.5f".format(sig)} · $spikes pixels quentes)")
-        return out
-    }
-
     private fun accumulate(l: FloatArray, t: Warp?) {
         val a = acc!!; val n = cnt!!; val sk = sky!!
-        warps += t
         val reject = added >= 3
         val px = FloatArray(3)
         val o = DoubleArray(2)
@@ -819,12 +700,10 @@ class RawStacker(
         val n = cnt!!
         val sk = sky!!
         val m = lin ?: FloatArray(w * h * 3)
-        val pat = try { patternInStack() } catch (e: OutOfMemoryError) { AppLog.i("raw", "padrão do sensor: sem memória, pulado"); null }
         for (i in 0 until w * h) {
             val cn = n[i].toInt(); val k = i * 3
             if (cn == 0) { m[k] = 0f; m[k + 1] = 0f; m[k + 2] = 0f; continue }
-            var r = a[k] / cn; var g = a[k + 1] / cn; var b = a[k + 2] / cn
-            if (pat != null) { r -= pat[k]; g -= pat[k + 1]; b -= pat[k + 2] }
+            val r = a[k] / cn; val g = a[k + 1] / cn; val b = a[k + 2] / cn
             m[k] = ccm[0] * r + ccm[1] * g + ccm[2] * b
             m[k + 1] = ccm[3] * r + ccm[4] * g + ccm[5] * b
             m[k + 2] = ccm[6] * r + ccm[7] * g + ccm[8] * b
