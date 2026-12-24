@@ -1253,6 +1253,7 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     // ------------------------------------------------------------------ disparo
 
     private fun onShutter() {
+        if (engine.draining) { toast("A câmera está terminando os quadros longos: espere o visor voltar"); return }
         if (engine.busy) { engine.cancelJob(); toast("Parando depois da foto atual…"); return }
         if (kindFor(mode) == SessionKind.VIDEO) { engine.toggleRecording(); return }
         // a exposição longa pode ter sido ligada/desligada (Teste da trava ou câmera recusou): reaplica a receita
@@ -1373,6 +1374,10 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
     override fun onError(message: String) {
         runOnUiThread { toast(message) }
         AppLog.e("cam", message)
+    }
+
+    override fun onInfo(message: String) {
+        runOnUiThread { toast(message) }
     }
 
     override fun progress(text: String) {
