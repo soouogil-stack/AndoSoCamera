@@ -278,7 +278,8 @@ object Finishing {
         }
     }
 
-    fun removeGradient(m: IntArray, w: Int, h: Int, sky: Sky) {
+    /** [everywhere]: o fundo medido no céu sai da foto inteira (Céu RAW 3.11: céu e chão com o mesmo tratamento). */
+    fun removeGradient(m: IntArray, w: Int, h: Int, sky: Sky, everywhere: Boolean = false) {
         // a vinheta da lente já chega corrigida (curva medida): a grade só acompanha o brilho da cidade no céu
         val gx = 16
         val gy = max(8, (gx * h + w / 2) / w)
@@ -350,7 +351,7 @@ object Finishing {
         for (y in 0 until h) {
             val fy = y.toFloat() / step; val iy = fy.toInt().coerceAtMost(bh - 2); val ty = fy - iy
             for (x in 0 until w) {
-                val wt = sky.weight(x, y)
+                val wt = if (everywhere) 1f else sky.weight(x, y)
                 if (wt <= 0f) continue
                 val fx = x.toFloat() / step; val ix = fx.toInt().coerceAtMost(bw - 2); val tx = fx - ix
                 val k = (y * w + x) * 3
@@ -372,15 +373,46 @@ object Finishing {
             val x = (i % gx) / (gx - 1.0) * 2 - 1; val y = (i / gx) / (gy - 1.0) * 2 - 1
             return doubleArrayOf(1.0, x, y, x * x + y * y)
         }
-        val ata = Array(4) { DoubleArray(4) }
-        for (i in 0 until n) { val b = basis(i); for (r in 0..3) for (c in 0..3) ata[r][c] += b[r] * b[c] }
+        // a cor é proporção entre canais (R/média, B/média), não diferença: com a mesma cor, um pedaço mais claro
+        // do céu tinha diferença maior e o degradê errava — um lado azul, o outro laranja (simulação de 24/12)
+        val dch = Array(3) { ch -> DoubleArray(n) { i -> if (lum[i] > ONE) (grid[ch][i] / lum[i] - 1.0) else 0.0 } }
+        // ajuste resistente (3 voltas): célula que foge muito do degradê — nuvem laranja da cidade — deixa de puxar
+        // a cor da foto inteira
+        val wts = DoubleArray(n) { if (lum[it] > ONE) 1.0 else 0.0 }
+        val coefs = Array(3) { DoubleArray(4) }
+        val res = DoubleArray(n)
+        for (iter in 0 until 3) {
+            val ata = Array(4) { DoubleArray(4) }
+            for (i in 0 until n) { val b = basis(i); val wi = wts[i]; if (wi <= 0.0) continue; for (r in 0..3) for (c in 0..3) ata[r][c] += wi * b[r] * b[c] }
+            var ok = true
+            for (ch in 0..2) {
+                val atb = DoubleArray(4)
+                for (i in 0 until n) { val wi = wts[i]; if (wi <= 0.0) continue; val b = basis(i); val d = dch[ch][i]; for (r in 0..3) atb[r] += wi * b[r] * d }
+                val cf = solve4(ata, atb)
+                if (cf == null) { ok = false; break }
+                coefs[ch] = cf
+            }
+            if (!ok) { if (iter == 0) return else break }
+            if (iter == 2) break
+            for (i in 0 until n) {
+                val b = basis(i); var e2 = 0.0
+                for (ch in 0..2) { val c = coefs[ch]; val e = dch[ch][i] - (c[0] * b[0] + c[1] * b[1] + c[2] * b[2] + c[3] * b[3]); e2 += e * e }
+                res[i] = kotlin.math.sqrt(e2)
+            }
+            val sorted = res.copyOf().also { it.sort() }
+            val sc = max(1.4826 * sorted[n / 2], 0.02)   // nunca mais justo que 2% de cor
+            var kept = 0
+            for (i in 0 until n) {
+                if (lum[i] <= ONE) { wts[i] = 0.0; continue }
+                val u = res[i] / (3 * sc); wts[i] = if (u < 1) (1 - u * u) * (1 - u * u) else 0.0; if (wts[i] > 0) kept++
+            }
+            if (kept < 8) for (i in 0 until n) wts[i] = if (lum[i] > ONE) 1.0 else 0.0
+        }
         for (ch in 0..2) {
-            val atb = DoubleArray(4)
-            for (i in 0 until n) { val b = basis(i); val d = (grid[ch][i] - lum[i]).toDouble(); for (r in 0..3) atb[r] += b[r] * d }
-            val coef = solve4(ata, atb) ?: continue
+            val coef = coefs[ch]
             for (i in 0 until n) {
                 val b = basis(i)
-                grid[ch][i] = lum[i] + (coef[0] * b[0] + coef[1] * b[1] + coef[2] * b[2] + coef[3] * b[3]).toFloat()
+                grid[ch][i] = lum[i] * (1f + (coef[0] * b[0] + coef[1] * b[1] + coef[2] * b[2] + coef[3] * b[3]).toFloat())
             }
         }
     }

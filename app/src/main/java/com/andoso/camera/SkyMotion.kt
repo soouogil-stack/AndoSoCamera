@@ -24,8 +24,9 @@ class MaskSky(private val w: Int, private val mask: FloatArray) : Sky {
  * Onde nenhuma das duas tem contorno (céu liso, parede lisa) decide quem envolve a região: o que está ligado ao
  * céu sem atravessar chão é céu; parede cercada pelas bordas do prédio é chão.
  * Testado com 3 DNGs do prédio (24/12 04:40–04:45): prédio, chaminé, andaime e árvores ficaram como chão.
+ * [photoDeg] = giro da foto (EXIF): diz qual beirada da pilha é o pé da foto (regra da gravidade, 3.11).
  */
-class SkyMotion(private val w: Int, private val h: Int) {
+class SkyMotion(private val w: Int, private val h: Int, private val photoDeg: Int = 0) {
     private val sw = w / 2
     private val sh = h / 2
     private val n2 = sw * sh
@@ -156,16 +157,22 @@ class SkyMotion(private val w: Int, private val h: Int) {
                 if (yy in 0 until bh && xx in 0 until bw && lab[yy * bw + xx].toInt() != 2) grown[yy * bw + xx] = true
             }
         }
-        // chão de verdade encosta na borda da foto ou é grande; mancha solta no céu (nuvem andando, ponto parado) é céu
+        // regra da gravidade (3.11): chão de verdade fica de pé — encosta no pé da foto (prédio, torre, árvore).
+        // Mancha que não chega lá é céu: solta no céu (nuvem parada, ponto parado) ou pequena na beirada de cima/lado
+        // (a faixa da borda que sai da foto com o giro virava chão e saía em blocos claros, 24/12 22:32).
+        // Só fica chão sem tocar o pé se for grande e encostar numa beirada (galho ou telhado entrando pelo lado).
         java.util.Arrays.fill(seen, false)
+        var dropped = 0
         for (start in 0 until nb) {
             if (seen[start] || grown[start]) continue
             var qh = 0; var qt = 0; queue[qt++] = start; seen[start] = true
             var touches = false
+            var foot = false
             while (qh < qt) {
                 val q = queue[qh++]
                 val qx = q % bw; val qy = q / bw
                 if (qx == 0 || qy == 0 || qx == bw - 1 || qy == bh - 1) touches = true
+                if (when (photoDeg) { 90 -> qx == bw - 1; 180 -> qy == 0; 270 -> qx == 0; else -> qy == bh - 1 }) foot = true
                 for ((dx, dy) in NEIGHBORS) {
                     val xx = qx + dx; val yy = qy + dy
                     if (xx !in 0 until bw || yy !in 0 until bh) continue
@@ -173,7 +180,7 @@ class SkyMotion(private val w: Int, private val h: Int) {
                     if (!seen[nq] && !grown[nq]) { seen[nq] = true; queue[qt++] = nq }
                 }
             }
-            if (!touches && qt < 0.01f * nb) for (t in 0 until qt) grown[queue[t]] = true
+            if (!foot && (!touches || qt < 0.03f * nb)) { for (t in 0 until qt) grown[queue[t]] = true; dropped += qt }
         }
         // meia resolução: blocos, e perto da borda céu/chão vale o pixel
         val m = tmp
@@ -211,7 +218,7 @@ class SkyMotion(private val w: Int, private val h: Int) {
         }
         val skyFrac = full.average()
         val groundBlocks = grown.count { !it }
-        info = "${(skyFrac * 100).toInt()}% céu · $groundBlocks blocos de chão"
+        info = "${(skyFrac * 100).toInt()}% céu · $groundBlocks blocos de chão" + if (dropped > 0) " ($dropped soltos viraram céu)" else ""
         return full
     }
 

@@ -100,6 +100,9 @@ class RawStacker(
     /** Soma parada (sem girar): é o chão no fim. */
     private var accFix: FloatArray? = null
     private var fixN = 0
+    private var satBuf: BooleanArray? = null
+    /** Em quantas sub-pilhas cada pixel (soma parada) estourou: no fim vira branco no chão. */
+    private var satCnt: ShortArray? = null
     private var ref: List<Star>? = null
     private var refTime = 0L
     private var lastGood: Rigid? = null
@@ -122,6 +125,8 @@ class RawStacker(
     /** Primeira medida boa pela esfera: serve de régua quando o celular levou uma pancada logo depois do 1º quadro. */
     private var anchorQ: DoubleArray? = null
     private var anchorMin = 0.0
+    /** Último giro usado na soma (medido ou previsto): é quanto o céu girou para o mapa céu/chão. */
+    private var lastUsedQ: DoubleArray? = null
     /** Ângulo (graus) do giro que leva a medida [a] até a [b]. */
     private fun relAngle(a: DoubleArray, b: DoubleArray): Double {
         val d = abs(a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]).coerceAtMost(1.0)
@@ -131,12 +136,14 @@ class RawStacker(
      *  (uma pancada no celular logo no começo soma um giro fixo em todas as medidas: 24/12 04:11). */
     private fun rateOk(sp: DoubleArray, ang: Double, minutes: Double): Boolean {
         val e = SKY_DEG_PER_MIN * minutes
-        if (abs(ang - e) <= maxOf(0.05, 0.25 * e)) return true
+        // folga de 25% (mínimo 0,02°): antes o mínimo era 0,05°, e no começo isso deixava passar 0,08° quando o
+        // esperado era 0,125° (luzes paradas puxando a medida, 24/12 22:45) — e o app seguia essa velocidade errada
+        if (abs(ang - e) <= maxOf(0.02, 0.25 * e)) return true
         val aq = anchorQ ?: return false
         val dt = minutes - anchorMin
         if (dt < 0.5) return false   // antes disso um giro parado (telhado) e o do céu ainda ficam perto demais
         val er = SKY_DEG_PER_MIN * dt
-        return abs(relAngle(aq, sp) - er) <= maxOf(0.05, 0.25 * er)
+        return abs(relAngle(aq, sp) - er) <= maxOf(0.03, 0.25 * er)
     }
     var sphereUsed = 0; private set
 
@@ -215,7 +222,7 @@ class RawStacker(
         if (acc == null) {
             w = sub.w; h = sub.h
             acc = FloatArray(w * h * 3); cnt = ShortArray(w * h); lin = FloatArray(w * h * 3); det = IntArray(w * h)
-            if (motionMode) { motion = SkyMotion(w, h); accFix = FloatArray(w * h * 3) }
+            if (motionMode) { motion = SkyMotion(w, h, Storage.degreesFromExif(exifOrientation)); accFix = FloatArray(w * h * 3) }
             // RAW somado em blocos 2x2: metade da resolução, metade da distância focal em pixels
             fpx = fFull / 2.0
             ccx = if (cxFull > 0) cxFull / 2.0 else w / 2.0
@@ -235,8 +242,13 @@ class RawStacker(
             var i = c
             while (i < l.size) { l[i] = min((s[i] - bl) / div * g, top); i += 3 }
         }
+        // estourado continua branco depois da vinheta (que multiplica cada cor por um valor): sem isso as luzes
+        // estouradas da cidade viravam manchas lilás no acabamento sem corte (simulação de 24/12)
+        val sat = satBuf?.takeIf { it.size == w * h } ?: BooleanArray(w * h).also { satBuf = it }
+        for (p in 0 until w * h) { val k = p * 3; sat[p] = l[k] >= top || l[k + 1] >= top || l[k + 2] >= top }
         applyShading(l)
         applyLensCurve(l)
+        for (p in 0 until w * h) if (sat[p]) { val k = p * 3; val mx = max(l[k], max(l[k + 1], l[k + 2])); l[k] = mx; l[k + 1] = mx; l[k + 2] = mx }
         if (sky == null) {
             horizonUsed = if (horizon < 0f) HorizonAuto.detect(w, h, exifOrientation) { x, y -> lum(l, (y * w + x) * 3) * 8f } else horizon
             sky = SkyRegion(w, h, exifOrientation, horizonUsed)
@@ -275,7 +287,7 @@ class RawStacker(
                     t = null; how = "giro fora da velocidade do céu (${"%.2f".format(ang)}°, esperado ${"%.2f".format(SKY_DEG_PER_MIN * minutes)}°)"
                 }
                 else if (sp != null) {
-                    warp = SphereWarp(quatToMat(sp), fpx, ccx, ccy); lastGoodQ = sp; lastGoodQMin = minutes
+                    warp = SphereWarp(quatToMat(sp), fpx, ccx, ccy); lastGoodQ = sp; lastGoodQMin = minutes; lastUsedQ = sp
                     if (anchorQ == null && minutes > 0.1) { anchorQ = sp; anchorMin = minutes }
                     sphereUsed++; how = "esfera · ${"%.2f".format(ang)}°"
                 }
@@ -295,9 +307,14 @@ class RawStacker(
                 val baseMin = if (q != null) lastGoodQMin else lastGoodMin
                 val ratio = if (baseMin > 0) minutes / baseMin else 99.0
                 val gap = minutes - maxOf(lastGoodMin, lastGoodQMin)
-                if (baseMin > 0.1 && ratio <= 6.0 && gap <= 2.0) {
-                    warp = if (q != null) SphereWarp(quatToMat(quatPow(q, ratio)), fpx, ccx, ccy)
-                    else lastGood!!.let { g -> RigidWarp(Rigid(g.theta * ratio, g.tx * ratio, g.ty * ratio, 0)) }
+                // esfera: a velocidade do céu é conhecida (0,25°/min); da medida só vem o eixo (para onde gira).
+                // Antes o app esticava o giro medido — se ele estava curto, a previsão ficava curta e riscava (22:45)
+                if (q != null && baseMin > 0.1 && gap <= 2.0) {
+                    val pq = skyPredict(q, minutes - lastGoodQMin)
+                    warp = SphereWarp(quatToMat(pq), fpx, ccx, ccy); lastUsedQ = pq
+                    predicted = true
+                } else if (q == null && baseMin > 0.1 && ratio <= 6.0 && gap <= 2.0) {
+                    warp = lastGood!!.let { g -> RigidWarp(Rigid(g.theta * ratio, g.tx * ratio, g.ty * ratio, 0)) }
                     predicted = true
                 } else if (baseMin > 0.1 && how.isEmpty()) how = "sem estrelas há ${"%.1f".format(gap)} min"
             }
@@ -621,13 +638,35 @@ class RawStacker(
             2 * (x * z - w0 * y), 2 * (y * z + w0 * x), 1 - 2 * (x * x + y * y))
     }
 
-    /** Mesmo eixo, ângulo multiplicado (para seguir o céu quando uma nuvem esconde as estrelas). */
-    private fun quatPow(q: DoubleArray, k: Double): DoubleArray {
-        val a = kotlin.math.acos(q[0].coerceIn(-1.0, 1.0))
-        val sa = kotlin.math.sin(a)
-        if (sa < 1e-12) return doubleArrayOf(1.0, 0.0, 0.0, 0.0)
-        val na = a * k; val f = kotlin.math.sin(na) / sa
-        return doubleArrayOf(kotlin.math.cos(na), q[1] * f, q[2] * f, q[3] * f)
+    /** Produto de quaternions (Hamilton, w primeiro): quatToMat(a⊗b) = quatToMat(a)·quatToMat(b). */
+    internal fun quatMul(a: DoubleArray, b: DoubleArray): DoubleArray = doubleArrayOf(
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0])
+
+    private fun quatConj(a: DoubleArray) = doubleArrayOf(a[0], -a[1], -a[2], -a[3])
+
+    /**
+     * Previsão do giro [dtMin] minutos depois da medida [q]: q ⊗ giro(eixo do céu, 0,2507°/min · dt).
+     * O eixo sai de duas medidas boas afastadas (âncora → última), que cancela uma pancada no celular;
+     * sem isso, do próprio [q] (sem pancada o eixo de q já é o do polo). Vale para os dois jeitos de compor.
+     */
+    private fun skyPredict(q: DoubleArray, dtMin: Double): DoubleArray {
+        val aq = anchorQ
+        val rel = if (aq != null && lastGoodQMin - anchorMin >= 0.5) quatMul(quatConj(aq), q) else q
+        return quatMul(q, axisRot(rel, SKY_DEG_PER_MIN * dtMin))
+    }
+
+    /** Giro de [deg] graus em volta do eixo de [q] (mesmo sentido). */
+    private fun axisRot(q: DoubleArray, deg: Double): DoubleArray {
+        val s0 = if (q[0] < 0) -1.0 else 1.0
+        val ax = q[1] * s0; val ay = q[2] * s0; val az = q[3] * s0
+        val len = kotlin.math.sqrt(ax * ax + ay * ay + az * az)
+        if (len < 1e-12) return doubleArrayOf(1.0, 0.0, 0.0, 0.0)
+        val half = Math.toRadians(deg) / 2
+        val f = kotlin.math.sin(half) / len
+        return doubleArrayOf(kotlin.math.cos(half), ax * f, ay * f, az * f)
     }
 
     /** Quanto a medida rígida move os cantos da foto (pixels). */
@@ -680,6 +719,10 @@ class RawStacker(
                 fix[k] += r; fix[k + 1] += g; fix[k + 2] += b
             }
             fixN++
+            satBuf?.let { sb ->
+                val sc = satCnt ?: ShortArray(w * h).also { satCnt = it }
+                for (p in 0 until w * h) if (sb[p] && sc[p] < Short.MAX_VALUE) sc[p] = (sc[p] + 1).toShort()
+            }
             motion?.add(l, t?.let { wp -> { x: Double, y: Double, oo: DoubleArray -> wp.src(x, y, oo) } })
         }
         for (y in 0 until h) for (x in 0 until w) {
@@ -743,7 +786,7 @@ class RawStacker(
         val fix = accFix
         // céu e chão: mapa pelo movimento; se não der para decidir, a linha do horizonte automático (borda suave)
         val mask: FloatArray? = if (motionMode && fix != null && fixN > 0) {
-            val turn = lastGoodQ?.let { Math.toDegrees(2 * kotlin.math.acos(abs(it[0]).coerceAtMost(1.0))) } ?: 0.0
+            val turn = (lastUsedQ ?: lastGoodQ)?.let { Math.toDegrees(2 * kotlin.math.acos(abs(it[0]).coerceAtMost(1.0))) } ?: 0.0
             val mm = motion?.buildMask(turn)
             AppLog.i("raw", "céu e chão pelo movimento: " + (motion?.info ?: "-") + if (mm == null) " → usei a linha do horizonte" else "")
             mm ?: FloatArray(w * h) { line.weight(it % w, it / w) }
@@ -774,72 +817,13 @@ class RawStacker(
             m[k + 2] = ccm[6] * r + ccm[7] * g + ccm[8] * b
         }
         acc = null; cnt = null; det = null; accFix = null
-        // 1) linear → inteiros (topo do céu em ~3600 de 4080) para tirar o brilho da cidade, ainda em linear
-        val topLin = run {
-            val hh = IntArray(65536); var t = 0; var q = 0
-            while (q < w * h) { if (sk.isSky(q % w, q / w)) { val k = q * 3; hh[(max(m[k], max(m[k + 1], m[k + 2])) * 65535f).toInt().coerceIn(0, 65535)]++; t++ }; q += 5 }
-            if (t < 100) return null
-            max(1e-4f, Finishing.percentileOf(hh, t, 0.999f) / 65535f)
-        }
-        val scale = 3600f / topLin
-        val hi = IntArray(w * h * 3)
-        for (q in 0 until w * h * 3) hi[q] = (m[q] * scale).roundToInt().coerceIn(0, 4080)
-        // sempre: além da luz da cidade, a lente escurece cada cor de um jeito nas bordas (roxo no meio, verde nas bordas)
-        Finishing.removeGradient(hi, w, h, sk)
-        for (q in 0 until w * h * 3) m[q] = hi[q] / 4080f
-        // 2) cor do fundo neutra: cada canal tem o fundo do céu levado à média dos três (some o laranja/lilás)
-        val bins = 4096
-        val hc = Array(3) { IntArray(bins) }; val hg = IntArray(bins)
-        var ts = 0; var tg = 0
-        var q = 0
-        while (q < w * h) {
-            val k = q * 3
-            if (sk.weight(q % w, q / w) > 0.5f) {
-                for (c in 0..2) hc[c][(m[k + c] * (bins - 1)).toInt().coerceIn(0, bins - 1)]++
-                ts++
-            } else { hg[(max(m[k], max(m[k + 1], m[k + 2])) * (bins - 1)).toInt().coerceIn(0, bins - 1)]++; tg++ }
-            q += 3
-        }
-        if (ts < 100) return null
-        val bg = FloatArray(3) { Finishing.percentileOf(hc[it], ts, 0.5f) / (bins - 1) }
-        val bgMean = (bg[0] + bg[1] + bg[2]) / 3f
-        for (p in 0 until w * h) {
-            val k = p * 3
-            if (sk.weight(p % w, p / w) <= 0f) continue
-            for (c in 0..2) m[k + c] = (m[k + c] - bg[c] + bgMean).coerceAtLeast(0f)
-        }
-        // 3) curva do céu: preto um pouco abaixo do fundo, fundo indo para ~13% de cinza (céu escuro, não lavado)
-        val hl = IntArray(bins); q = 0; var tl = 0
-        while (q < w * h) { if (sk.weight(q % w, q / w) > 0.5f) { val k = q * 3; hl[(max(m[k], max(m[k + 1], m[k + 2])) * (bins - 1)).toInt().coerceIn(0, bins - 1)]++; tl++ }; q += 3 }
-        val p16 = Finishing.percentileOf(hl, tl, 0.16f) / (bins - 1)
-        val p50 = Finishing.percentileOf(hl, tl, 0.5f) / (bins - 1)
-        val sigma = max(1e-5f, p50 - p16)
-        val black = max(0f, bgMean - 2.5f * sigma)
-        val topS = max(black + 1e-4f, Finishing.percentileOf(hl, tl, 0.9995f) / (bins - 1))
-        val x0 = ((bgMean - black) / (topS - black)).coerceIn(1e-5f, 0.5f)
-        var lo = 0.5f; var hiK = 600f
-        repeat(40) { val mid = (lo + hiK) / 2; if (asinh(mid * x0) / asinh(mid) < 0.13f) lo = mid else hiK = mid }
-        val kS = lo; val nS = asinh(kS)
-        // 4) curva própria do chão: suave, pelo brilho do próprio chão (luzes não estouram)
-        val gTop = if (tg > 50) max(1e-4f, Finishing.percentileOf(hg, tg, 0.995f) / (bins - 1)) else 1f
-        val kG = 4f; val nG = asinh(kG)
-        val outHi = hi
-        for (p in 0 until w * h) {
-            val k = p * 3
-            val wt = sk.weight(p % w, p / w)
-            for (c in 0..2) {
-                val v = m[k + c]
-                val ys = if (wt > 0f) asinh(kS * ((v - black) / (topS - black)).coerceIn(0f, 3f)) / nS else 0f
-                val yg = if (wt < 1f) asinh(kG * (v / gTop).coerceIn(0f, 2f)) / nG else 0f
-                val y = (ys * wt + yg * (1f - wt)).coerceIn(0f, 1f)
-                outHi[k + c] = (y * 4080f).roundToInt()
-            }
-        }
-        AppLog.i("raw", "acabamento: fundo ${"%.4f".format(bgMean)} · ruído ${"%.4f".format(sigma)} · curva k=${"%.0f".format(kS)} · céu $skyPct%")
+        // céu e chão com o mesmo fundo, cor, preto e curva; o chão só tem as luzes fortes comprimidas (3.11)
+        val satFrac = satCnt?.takeIf { fixN > 0 }?.let { sc -> FloatArray(w * h) { sc[it] / fixN.toFloat() } }
+        satCnt = null; satBuf = null
+        val fin = SkyFinish.render(m, w, h, sk, skyPct, satFrac) ?: return null
+        AppLog.i("raw", "acabamento: ${fin.info}")
         lin = null
-        val out = IntArray(w * h)
-        // só converte para 8 bits com pontilhado (o realce já foi feito acima)
-        Finishing.finish(outHi, w, h, sk, false, false, out)
+        val out = fin.pixels
         return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
     }
 }

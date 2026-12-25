@@ -1146,6 +1146,11 @@ class MainActivity : Activity(), CameraEngine.Callback, JobUi {
         if (!ceu) t += Ui.toggle(this, "Meia resolução", settings.astroHalfRes) { settings.astroHalfRes = it; buildPanel() }
         t += Ui.toggle(this, "Sem redução de ruído", settings.astroNoiseReductionOff) { settings.astroNoiseReductionOff = it }
         if (c.raw && !ceu) t += Ui.toggle(this, "DNG", settings.astroSaveDng) { settings.astroSaveDng = it; engine.reconfigure() }
+        // diagnóstico: os quadros brutos da captura, para refazer a noite no computador (não fica ligado ao reabrir)
+        if (c.raw && ceu) t += Ui.toggle(this, "Guardar quadros (DNG)", settings.ceuSaveFrames) {
+            settings.ceuSaveFrames = it
+            if (it) toast("Cada quadro vira um DNG de ~25 MB (24 quadros ≈ 600 MB). Desliga sozinho ao fechar o app.")
+        }
         add("more", HorizontalScrollView(this).apply { addView(Ui.row(this@MainActivity, *t.toTypedArray())); isHorizontalScrollBarEnabled = false })
 
         val wbs = listOf(WbPreset.NOITE, WbPreset.DIA, WbPreset.AUTO)

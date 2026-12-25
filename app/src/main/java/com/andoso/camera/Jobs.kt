@@ -173,6 +173,37 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
         val rawCurrent = AtomicReference<RawSub?>(null)
         var rawStacker: RawStacker? = null
         var rawChan: IntArray? = null
+        // diagnóstico: cada quadro RAW vira DNG numa fila à parte (cópia rápida aqui, gravação em outra thread)
+        val dngExec = if (wantRaw && s.ceuSaveFrames) java.util.concurrent.Executors.newSingleThreadExecutor() else null
+        val dngPending = AtomicInteger(0)
+        val dngSaved = AtomicInteger(0)
+        val dngSkipped = AtomicInteger(0)
+        fun saveFrameDng(img: android.media.Image, idx: Int) {
+            val ex = dngExec ?: return
+            val res = engine.lastResult
+            if (res == null || dngPending.get() >= 2) { dngSkipped.incrementAndGet(); return }
+            try {
+                val iw = img.width; val ih = img.height
+                val pl = img.planes[0]; val rs = pl.rowStride
+                val src = pl.buffer.duplicate()
+                val buf = java.nio.ByteBuffer.allocateDirect(iw * ih * 2)
+                for (y in 0 until ih) {
+                    src.limit(minOf(src.capacity(), y * rs + iw * 2)); src.position(y * rs)
+                    buf.put(src)
+                }
+                buf.rewind()
+                dngPending.incrementAndGet()
+                ex.execute {
+                    try {
+                        DngCreator(c.ch, res).use { d ->
+                            d.setOrientation(exif)
+                            Storage.saveDng(ctx, "${name}_q%02d".format(Locale.US, idx)) { out -> d.writeByteBuffer(out, android.util.Size(iw, ih), buf, 0) }
+                        }
+                        dngSaved.incrementAndGet()
+                    } catch (e: Exception) { AppLog.e("astro", "DNG do quadro $idx", e) } finally { dngPending.decrementAndGet() }
+                }
+            } catch (e: Exception) { dngSkipped.incrementAndGet(); AppLog.e("astro", "cópia do quadro $idx", e) }
+        }
         // vigia: se a câmera parar de mandar quadros (exposição longa recusada), encerra e volta para 1/3 s
         val longFrames = s.astroExposureNs > c.advertisedMaxNs
         val lastFrameAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
@@ -257,6 +288,7 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
                         if (r == null) { dropped.incrementAndGet(); return@startStream }
                         rawCurrent.set(r)
                     }
+                    saveFrameDng(img, frames.get() + 1)
                     r.add(img, rawChan!!)
                     val f = frames.incrementAndGet()
                     if (r.count >= perSub) { rawCurrent.set(null); submitRaw(r) }
@@ -278,6 +310,10 @@ class Jobs(private val ctx: Context, private val engine: CameraEngine) {
             },
             onFinish = { count, cancelled ->
                 finished.set(true)
+                dngExec?.let { ex ->
+                    ex.execute { AppLog.i("astro", "quadros guardados em DNG: ${dngSaved.get()}" + (if (dngSkipped.get() > 0) " · ${dngSkipped.get()} pulados (gravação atrasada)" else "") + " · DCIM/AndoSo, ${name}_qNN.dng") }
+                    ex.shutdown()
+                }
                 // o app perdeu a câmera no meio (saiu da tela, print, outro app): não é recusa da exposição longa
                 val lost = engine.cameraLostAt >= t0
                 if (lost && count < 3) {

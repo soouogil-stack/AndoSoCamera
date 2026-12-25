@@ -76,6 +76,8 @@ class Settings {
     var astroStretch = true
     var astroTrailTail = false    // timelapse com "cauda de cometa"
     var astroSaveDng = false
+    /** Diagnóstico do Céu: guarda cada quadro RAW como DNG (~25 MB cada) para refazer a noite no computador. Não fica salvo. */
+    var ceuSaveFrames = false
     var astroHalfRes = false
     var astroWb = WbPreset.NOITE
     var astroNoiseReductionOff = true
