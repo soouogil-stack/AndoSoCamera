@@ -897,7 +897,7 @@ class RawStacker(
         // céu e chão com o mesmo fundo, cor, preto e curva; o chão só tem as luzes fortes comprimidas (3.11)
         val satFrac = satCnt?.takeIf { fixN > 0 }?.let { sc -> FloatArray(w * h) { sc[it] / fixN.toFloat() } }
         satCnt = null; satBuf = null; rawCopy = null
-        val fin = SkyFinish.render(m, w, h, sk, skyPct, satFrac) ?: return null
+        val fin = SkyFinish.render(m, w, h, sk, skyPct, satFrac, Storage.degreesFromExif(exifOrientation)) ?: return null
         AppLog.i("raw", "acabamento: ${fin.info}")
         lin = null
         val out = fin.pixels

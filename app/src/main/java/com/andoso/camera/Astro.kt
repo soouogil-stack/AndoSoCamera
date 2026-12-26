@@ -282,7 +282,8 @@ object Finishing {
     var gradGrid = 16
 
     /** [everywhere]: o fundo medido no céu sai da foto inteira (Céu RAW 3.11: céu e chão com o mesmo tratamento). */
-    fun removeGradient(m: IntArray, w: Int, h: Int, sky: Sky, everywhere: Boolean = false) {
+    /** [skip]: pixels que não entram na medida do fundo (estourados no sensor: nuvem clara, clarão). */
+    fun removeGradient(m: IntArray, w: Int, h: Int, sky: Sky, everywhere: Boolean = false, skip: ((Int) -> Boolean)? = null) {
         // a vinheta da lente já chega corrigida (curva medida): a grade só acompanha o brilho da cidade no céu
         val gx = gradGrid
         val gy = max(8, (gx * h + w / 2) / w)
@@ -299,7 +300,7 @@ object Finishing {
             while (y < y1) {
                 var x = x0
                 while (x < x1) {
-                    if (sky.isSky(x, y)) {
+                    if (sky.isSky(x, y) && (skip == null || !skip(y * w + x))) {
                         val k = (y * w + x) * 3
                         hist[0][m[k].coerceIn(0, MAXV)]++; hist[1][m[k + 1].coerceIn(0, MAXV)]++; hist[2][m[k + 2].coerceIn(0, MAXV)]++
                         total++
