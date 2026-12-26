@@ -52,7 +52,114 @@ class RawSub(val w: Int, val h: Int) {
         count++
     }
 
+    /** Mesmo que [add], a partir de um RAW já em memória (refazer uma captura no computador a partir dos DNGs). */
+    fun addRaw(src: ShortArray, iw: Int, ih: Int, rowShorts: Int, chanAt: IntArray) {
+        if (iw / 2 != w || ih / 2 != h) return
+        val c00 = chanAt[0]; val c10 = chanAt[1]; val c01 = chanAt[2]; val c11 = chanAt[3]
+        for (by in 0 until h) {
+            val r0 = by * 2 * rowShorts; val r1 = r0 + rowShorts
+            val base = by * w * 3
+            for (bx in 0 until w) {
+                val x = bx * 2
+                val o = base + bx * 3
+                sum[o + c00] += src[r0 + x].toInt() and 0xFFFF
+                sum[o + c10] += src[r0 + x + 1].toInt() and 0xFFFF
+                sum[o + c01] += src[r1 + x].toInt() and 0xFFFF
+                sum[o + c11] += src[r1 + x + 1].toInt() and 0xFFFF
+            }
+        }
+        count++
+    }
+
     fun reset() { sum.fill(0); count = 0 }
+}
+
+/**
+ * O que o empilhamento RAW precisa saber da câmera: preto, faixa, ganhos de cor, vinheta, matriz de cor e
+ * distância focal. No celular vem do Camera2 ([fromCamera]); no computador, das etiquetas dos DNGs guardados.
+ */
+class RawSetup(
+    val chanAt: IntArray,
+    val black: FloatArray,
+    val range: Float,
+    val gains: FloatArray,
+    val shade: Array<FloatArray>?,
+    val shadeW: Int,
+    val shadeH: Int,
+    val lensCurve: DoubleArray?,
+    val ccm: FloatArray,
+    val fFull: Double,
+    val cxFull: Double,
+    val cyFull: Double
+) {
+    companion object {
+        fun fromCamera(ch: CameraCharacteristics, result: TotalCaptureResult?): RawSetup {
+            val chanAt: IntArray = when (ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0) {
+                1 -> intArrayOf(1, 0, 2, 1)   // GRBG
+                2 -> intArrayOf(1, 2, 0, 1)   // GBRG
+                3 -> intArrayOf(2, 1, 1, 0)   // BGGR
+                else -> intArrayOf(0, 1, 1, 2) // RGGB
+            }
+            val black = FloatArray(3)
+            val pat = ch.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
+            val dyn = result?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
+            val pos = arrayOf(intArrayOf(0, 0), intArrayOf(1, 0), intArrayOf(0, 1), intArrayOf(1, 1))
+            for (i in 0..3) {
+                val b = dyn?.getOrNull(i) ?: pat?.getOffsetForIndex(pos[i][0], pos[i][1])?.toFloat() ?: 64f
+                black[chanAt[i]] += b
+            }
+            val white = (result?.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
+                ?: ch.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
+            val range = max(1f, white - black[0])
+            val gains = FloatArray(3) { 1f }
+            result?.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let { g ->
+                gains[0] = g.red; gains[1] = (g.greenEven + g.greenOdd) / 2f; gains[2] = g.blue
+            }
+            var shade: Array<FloatArray>? = null
+            var shadeW = 0; var shadeH = 0
+            result?.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { m ->
+                shadeW = m.columnCount; shadeH = m.rowCount
+                // canais do mapa: 0 R, 1 G par, 2 G ímpar, 3 B. Força total e por cor: medido num DNG de fundo liso
+                // (22/12), o mapa cheio deixa as três cores iguais; o que sobra é só brilho, tirado pela curva da lente.
+                val cnt = shadeW * shadeH
+                val r = FloatArray(cnt); val g = FloatArray(cnt); val b = FloatArray(cnt)
+                for (k in 0 until cnt) {
+                    val col = k % shadeW; val row = k / shadeW
+                    r[k] = m.getGainFactor(0, col, row)
+                    g[k] = (m.getGainFactor(1, col, row) + m.getGainFactor(2, col, row)) / 2f
+                    b[k] = m.getGainFactor(3, col, row)
+                }
+                shade = arrayOf(r, g, b)
+            }
+            // Sobra de vinheta depois do mapa do celular (o fabricante corrige só parte): curva medida por lente
+            // em fotos de fundo liso (DNG, 22/12). r = distância ao centro / meia diagonal.
+            val facing = ch.get(CameraCharacteristics.LENS_FACING)
+            val arr = ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            val lensCurve = if (shade == null || facing != CameraCharacteristics.LENS_FACING_BACK || arr == null) null
+            else lensCurveFor(arr.width, arr.height)
+            val ccm = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+            result?.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { t ->
+                for (r in 0..2) for (c in 0..2) ccm[r * 3 + c] = t.getElement(c, r).toFloat()
+            }
+            val intr = ch.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
+            val pix = ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+            val phys = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+            val foc = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
+            val geo = if (foc != null && phys != null && pix != null && phys.width > 0f) foc / (phys.width / pix.width) else 0f
+            val useIntr = intr != null && intr.size >= 4 && geo > 0f && intr[0] > geo * 0.7f && intr[0] < geo * 1.3f
+            return RawSetup(chanAt, black, range, gains, shade, shadeW, shadeH, lensCurve, ccm,
+                if (useIntr) intr!![0].toDouble() else geo.toDouble(),
+                if (useIntr) intr!![2].toDouble() else -1.0,
+                if (useIntr) intr!![3].toDouble() else -1.0)
+        }
+
+        /** Curva da sobra de vinheta medida para cada lente (pelo tamanho do sensor). */
+        fun lensCurveFor(pw: Int, ph: Int): DoubleArray? = when {
+            pw == 4096 && ph == 3072 -> doubleArrayOf(-1.2814, 1.6530, -0.8557)   // 1x
+            pw == 4080 && ph == 3060 -> doubleArrayOf(-0.9971, 1.1006, -0.4849)   // 0,5x
+            else -> null
+        }
+    }
 }
 
 /**
@@ -62,11 +169,18 @@ class RawSub(val w: Int, val h: Int) {
  * só entram no fim. Resultado em meia resolução (~6 MP), salvo como JPG comum.
  */
 class RawStacker(
-    ch: CameraCharacteristics,
-    result: TotalCaptureResult?,
+    setup: RawSetup,
     private val exifOrientation: Int,
     private val horizon: Float
 ) {
+    constructor(ch: CameraCharacteristics, result: TotalCaptureResult?, exifOrientation: Int, horizon: Float) :
+        this(RawSetup.fromCamera(ch, result), exifOrientation, horizon)
+
+    /** Relógio das sub-pilhas (ms). No celular é a hora; no computador, a hora de cada quadro guardado. */
+    var clock: () -> Long = { System.currentTimeMillis() }
+    /** Só no computador: recebe imagens internas (mapa céu/chão, somas) para diagnóstico. No celular fica nulo. */
+    var debug: ((String, FloatArray) -> Unit)? = null
+
     var w = 0; private set
     var h = 0; private set
     var added = 0; private set
@@ -78,16 +192,11 @@ class RawStacker(
     val mostlyCloudy get() = added + rejected >= 4 && cloudySubs * 2 > added + rejected
 
     /** Canal de cada posição do bloco 2x2. */
-    val chanAt: IntArray = when (ch.get(CameraCharacteristics.SENSOR_INFO_COLOR_FILTER_ARRANGEMENT) ?: 0) {
-        1 -> intArrayOf(1, 0, 2, 1)   // GRBG
-        2 -> intArrayOf(1, 2, 0, 1)   // GBRG
-        3 -> intArrayOf(2, 1, 1, 0)   // BGGR
-        else -> intArrayOf(0, 1, 1, 2) // RGGB
-    }
-    private val black = FloatArray(3)          // preto somado por canal num bloco (G tem 2 pixels)
-    private val range: Float
-    private val gains = FloatArray(3) { 1f }
-    private val ccm = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+    val chanAt: IntArray = setup.chanAt
+    private val black = setup.black.copyOf()   // preto somado por canal num bloco (G tem 2 pixels)
+    private val range: Float = setup.range
+    private val gains = setup.gains.copyOf()
+    private val ccm = setup.ccm.copyOf()
 
     private var acc: FloatArray? = null
     private var cnt: ShortArray? = null
@@ -101,6 +210,7 @@ class RawStacker(
     private var accFix: FloatArray? = null
     private var fixN = 0
     private var satBuf: BooleanArray? = null
+    private var rawCopy: FloatArray? = null
     /** Em quantas sub-pilhas cada pixel (soma parada) estourou: no fim vira branco no chão. */
     private var satCnt: ShortArray? = null
     private var ref: List<Star>? = null
@@ -153,62 +263,14 @@ class RawStacker(
     private val fixedPts = ArrayList<Star>()
 
     /** Correção de vinheta do sensor (o RAW vem sem ela): ganhos por canal numa grade pequena. */
-    private var shade: Array<FloatArray>? = null
-    private var shadeW = 0; private var shadeH = 0
+    private var shade: Array<FloatArray>? = setup.shade
+    private var shadeW = setup.shadeW; private var shadeH = setup.shadeH
     /** Coeficientes da sobra de vinheta da lente: brilho relativo p(r) = 1 + a r² + b r⁴ + c r⁶. */
-    private var lensCurve: DoubleArray? = null
+    private var lensCurve: DoubleArray? = setup.lensCurve
     private var lensGain: FloatArray? = null
 
     init {
-        val pat = ch.get(CameraCharacteristics.SENSOR_BLACK_LEVEL_PATTERN)
-        val dyn = result?.get(CaptureResult.SENSOR_DYNAMIC_BLACK_LEVEL)
-        val pos = arrayOf(intArrayOf(0, 0), intArrayOf(1, 0), intArrayOf(0, 1), intArrayOf(1, 1))
-        for (i in 0..3) {
-            val b = dyn?.getOrNull(i) ?: pat?.getOffsetForIndex(pos[i][0], pos[i][1])?.toFloat() ?: 64f
-            black[chanAt[i]] += b
-        }
-        val white = (result?.get(CaptureResult.SENSOR_DYNAMIC_WHITE_LEVEL)
-            ?: ch.get(CameraCharacteristics.SENSOR_INFO_WHITE_LEVEL) ?: 1023).toFloat()
-        range = max(1f, white - black[0])
-        result?.get(CaptureResult.COLOR_CORRECTION_GAINS)?.let { g ->
-            gains[0] = g.red; gains[1] = (g.greenEven + g.greenOdd) / 2f; gains[2] = g.blue
-        }
-        result?.get(CaptureResult.STATISTICS_LENS_SHADING_CORRECTION_MAP)?.let { m ->
-            shadeW = m.columnCount; shadeH = m.rowCount
-            // canais do mapa: 0 R, 1 G par, 2 G ímpar, 3 B. Força total e por cor: medido num DNG de fundo liso
-            // (22/12), o mapa cheio deixa as três cores iguais; o que sobra é só brilho, tirado pela curva da lente.
-            val cnt = shadeW * shadeH
-            val r = FloatArray(cnt); val g = FloatArray(cnt); val b = FloatArray(cnt)
-            for (k in 0 until cnt) {
-                val col = k % shadeW; val row = k / shadeW
-                r[k] = m.getGainFactor(0, col, row)
-                g[k] = (m.getGainFactor(1, col, row) + m.getGainFactor(2, col, row)) / 2f
-                b[k] = m.getGainFactor(3, col, row)
-            }
-            shade = arrayOf(r, g, b)
-        }
-        // Sobra de vinheta depois do mapa do celular (o fabricante corrige só parte): curva medida por lente
-        // em fotos de fundo liso (DNG, 22/12). r = distância ao centro / meia diagonal.
-        val facing = ch.get(CameraCharacteristics.LENS_FACING)
-        val arr = ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-        lensCurve = if (shade == null || facing != CameraCharacteristics.LENS_FACING_BACK || arr == null) null
-        else when {
-            arr.width == 4096 && arr.height == 3072 -> doubleArrayOf(-1.2814, 1.6530, -0.8557)   // 1x
-            arr.width == 4080 && arr.height == 3060 -> doubleArrayOf(-0.9971, 1.1006, -0.4849)   // 0,5x
-            else -> null
-        }
-        result?.get(CaptureResult.COLOR_CORRECTION_TRANSFORM)?.let { t ->
-            for (r in 0..2) for (c in 0..2) ccm[r * 3 + c] = t.getElement(c, r).toFloat()
-        }
-        val intr = ch.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)
-        val pix = ch.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-        val phys = ch.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
-        val foc = ch.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()
-        val geo = if (foc != null && phys != null && pix != null && phys.width > 0f) foc / (phys.width / pix.width) else 0f
-        val useIntr = intr != null && intr.size >= 4 && geo > 0f && intr[0] > geo * 0.7f && intr[0] < geo * 1.3f
-        fFull = if (useIntr) intr!![0].toDouble() else geo.toDouble()
-        cxFull = if (useIntr) intr!![2].toDouble() else -1.0
-        cyFull = if (useIntr) intr!![3].toDouble() else -1.0
+        fFull = setup.fFull; cxFull = setup.cxFull; cyFull = setup.cyFull
         AppLog.i("raw", "CFA ${chanAt.joinToString()} · preto ${black.joinToString { "%.0f".format(it) }} · " +
             "faixa ${"%.0f".format(range)} · ganhos ${gains.joinToString { "%.2f".format(it) }} · " +
             (if (shade != null) "vinheta ${shadeW}x$shadeH" else "sem mapa de vinheta") +
@@ -253,6 +315,9 @@ class RawStacker(
             horizonUsed = if (horizon < 0f) HorizonAuto.detect(w, h, exifOrientation) { x, y -> lum(l, (y * w + x) * 3) * 8f } else horizon
             sky = SkyRegion(w, h, exifOrientation, horizonUsed)
         }
+        // o chão (soma parada) fica com os pixels originais: consertar "pixel quente" ali só apagava luzes da cidade
+        // (8 mil no chão em 25/12). Pixel quente atrapalha só no céu, onde a soma gira e ele viraria risco.
+        val lRaw = if (accFix != null) (rawCopy?.takeIf { it.size == l.size } ?: FloatArray(l.size).also { rawCopy = it }).also { l.copyInto(it) } else null
         trackHot(l)
         fixHot(l)
         val all = detectStars(l)
@@ -260,12 +325,12 @@ class RawStacker(
         if (r0 == null) {
             ref = all
             firstRaw = all; stillCount = IntArray(all.size)
-            refTime = System.currentTimeMillis()
-            accumulate(l, null)
+            refTime = clock()
+            accumulate(l, null, lRaw)
             added++
             lastInfo = "base · ${all.size} estrelas"
         } else {
-            val minutes = (System.currentTimeMillis() - refTime) / 60000.0
+            val minutes = (clock() - refTime) / 60000.0
             markFixed(all, minutes)
             val stars = withoutFixed(all)
             val r = withoutFixed(r0)
@@ -327,7 +392,7 @@ class RawStacker(
                 AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
                 return true
             }
-            accumulate(l, warp)
+            accumulate(l, warp, lRaw)
             added++
             if (predicted) cloudySubs++
             val fx = if (fixedPts.isNotEmpty()) " · ${fixedPts.size} pontos parados ignorados" else ""
@@ -410,6 +475,7 @@ class RawStacker(
                 else -> { val a = hotA; val hh = hot ?: BooleanArray(w * h); if (a != null) for (k in m.indices) if (m[k] && a[k]) hh[k] = true; hot = hh; hotA = null }
             }
             hot?.let { hh -> if (idx >= 2) AppLog.i("raw", "pixels quentes achados: ${hh.count { it }}") }
+            if (idx >= 2) hot?.let { hh -> debug?.invoke("hot$idx", FloatArray(w * h) { if (hh[it]) 1f else 0f }) }
         }
         val hh = hot ?: return
         for (y in 1 until h - 1) for (x in 1 until w - 1) {
@@ -700,7 +766,7 @@ class RawStacker(
     private fun withoutFixed(list: List<Star>): List<Star> =
         if (fixedPts.isEmpty()) list else list.filter { st -> fixedPts.none { kotlin.math.abs(it.x - st.x) < 2.5f && kotlin.math.abs(it.y - st.y) < 2.5f } }
 
-    private fun accumulate(l: FloatArray, t: Warp?) {
+    private fun accumulate(l: FloatArray, t: Warp?, lRaw: FloatArray? = null) {
         val a = acc!!; val n = cnt!!; val sk = sky!!
         val reject = added >= 3
         val px = FloatArray(3)
@@ -709,8 +775,9 @@ class RawStacker(
         if (fix != null) {
             // soma parada: o chão (mesma recusa de satélite/avião, comparando com a média parada)
             val fn = fixN.toFloat()
+            val lf = lRaw ?: l
             for (k in 0 until w * h * 3 step 3) {
-                var r = l[k]; var g = l[k + 1]; var b = l[k + 2]
+                var r = lf[k]; var g = lf[k + 1]; var b = lf[k + 2]
                 if (reject && fixN >= 2) {
                     val ml = (fix[k] + 2f * fix[k + 1] + fix[k + 2]) / (4f * fn)
                     val lv = (r + 2f * g + b) / 4f
@@ -780,6 +847,12 @@ class RawStacker(
 
     /** Média → cor da câmera → ponto preto → realce asinh → acabamento (fundo da cidade + níveis) → JPG. */
     fun result(lightPollution: Boolean, stretch: Boolean): Bitmap? {
+        val px = resultPixels() ?: return null
+        return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Os pixels da foto final (ARGB, w*h). Sem Android: é o mesmo caminho no celular e no computador. */
+    fun resultPixels(): IntArray? {
         val a = acc ?: return null
         val n = cnt!!
         val line = sky!!
@@ -792,6 +865,10 @@ class RawStacker(
             mm ?: FloatArray(w * h) { line.weight(it % w, it / w) }
         } else null
         motion = null
+        debug?.let { d ->
+            d("mask", mask ?: FloatArray(w * h) { line.weight(it % w, it / w) })
+            d("fix", fix ?: FloatArray(0)); d("acc", a); d("cnt", FloatArray(w * h) { n[it].toFloat() })
+        }
         val sk: Sky = if (mask != null) MaskSky(w, mask) else line
         val skyPct = if (mask != null) (mask.average() * 100).toInt() else (horizonUsed * 100).toInt()
         val m = lin ?: FloatArray(w * h * 3)
@@ -819,11 +896,11 @@ class RawStacker(
         acc = null; cnt = null; det = null; accFix = null
         // céu e chão com o mesmo fundo, cor, preto e curva; o chão só tem as luzes fortes comprimidas (3.11)
         val satFrac = satCnt?.takeIf { fixN > 0 }?.let { sc -> FloatArray(w * h) { sc[it] / fixN.toFloat() } }
-        satCnt = null; satBuf = null
+        satCnt = null; satBuf = null; rawCopy = null
         val fin = SkyFinish.render(m, w, h, sk, skyPct, satFrac) ?: return null
         AppLog.i("raw", "acabamento: ${fin.info}")
         lin = null
         val out = fin.pixels
-        return Bitmap.createBitmap(out, w, h, Bitmap.Config.ARGB_8888)
+        return out
     }
 }

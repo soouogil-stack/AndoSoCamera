@@ -278,10 +278,13 @@ object Finishing {
         }
     }
 
+    /** Colunas da grade do fundo (testes no computador mudam aqui). */
+    var gradGrid = 16
+
     /** [everywhere]: o fundo medido no céu sai da foto inteira (Céu RAW 3.11: céu e chão com o mesmo tratamento). */
     fun removeGradient(m: IntArray, w: Int, h: Int, sky: Sky, everywhere: Boolean = false) {
         // a vinheta da lente já chega corrigida (curva medida): a grade só acompanha o brilho da cidade no céu
-        val gx = 16
+        val gx = gradGrid
         val gy = max(8, (gx * h + w / 2) / w)
         val cw = w.toFloat() / gx; val ch = h.toFloat() / gy
         val bins = MAXV + 1
@@ -368,27 +371,35 @@ object Finishing {
     private fun smoothChroma(grid: Array<FloatArray>, gx: Int, gy: Int) {
         val n = gx * gy
         val lum = FloatArray(n) { (grid[0][it] + grid[1][it] + grid[2][it]) / 3f }
-        // base: 1, x, y, r² (x e y de -1 a 1)
-        fun basis(i: Int): DoubleArray {
-            val x = (i % gx) / (gx - 1.0) * 2 - 1; val y = (i / gx) / (gy - 1.0) * 2 - 1
-            return doubleArrayOf(1.0, x, y, x * x + y * y)
-        }
         // a cor é proporção entre canais (R/média, B/média), não diferença: com a mesma cor, um pedaço mais claro
         // do céu tinha diferença maior e o degradê errava — um lado azul, o outro laranja (simulação de 24/12)
         val dch = Array(3) { ch -> DoubleArray(n) { i -> if (lum[i] > ONE) (grid[ch][i] / lum[i] - 1.0) else 0.0 } }
+        // base: 1, x, y, x², y², xy, r⁴, x·r², y·r² (x e y de -1 a 1). Com só plano + r² sobrava até 3% de cor
+        // nas bordas (a lente deixa o meio esverdeado), e o realce forte transformava isso em azul/roxo nos lados
+        // e verde no meio (céu puro de 25/12); com estes 9 termos o erro cai para ~0,3%. Com pouco céu na foto
+        // (menos de 30 células) volta ao plano + r², que não inventa curva onde não há medida.
+        val valid = (0 until n).count { lum[it] > ONE }
+        val full = valid >= 30
+        val nb = if (full) 9 else 4
+        fun basis(i: Int): DoubleArray {
+            val x = (i % gx) / (gx - 1.0) * 2 - 1; val y = (i / gx) / (gy - 1.0) * 2 - 1
+            val r2 = x * x + y * y
+            return if (full) doubleArrayOf(1.0, x, y, x * x, y * y, x * y, r2 * r2, x * r2, y * r2)
+            else doubleArrayOf(1.0, x, y, r2)
+        }
         // ajuste resistente (3 voltas): célula que foge muito do degradê — nuvem laranja da cidade — deixa de puxar
         // a cor da foto inteira
         val wts = DoubleArray(n) { if (lum[it] > ONE) 1.0 else 0.0 }
-        val coefs = Array(3) { DoubleArray(4) }
+        val coefs = Array(3) { DoubleArray(nb) }
         val res = DoubleArray(n)
         for (iter in 0 until 3) {
-            val ata = Array(4) { DoubleArray(4) }
-            for (i in 0 until n) { val b = basis(i); val wi = wts[i]; if (wi <= 0.0) continue; for (r in 0..3) for (c in 0..3) ata[r][c] += wi * b[r] * b[c] }
+            val ata = Array(nb) { DoubleArray(nb) }
+            for (i in 0 until n) { val wi = wts[i]; if (wi <= 0.0) continue; val b = basis(i); for (r in 0 until nb) for (c in 0 until nb) ata[r][c] += wi * b[r] * b[c] }
             var ok = true
             for (ch in 0..2) {
-                val atb = DoubleArray(4)
-                for (i in 0 until n) { val wi = wts[i]; if (wi <= 0.0) continue; val b = basis(i); val d = dch[ch][i]; for (r in 0..3) atb[r] += wi * b[r] * d }
-                val cf = solve4(ata, atb)
+                val atb = DoubleArray(nb)
+                for (i in 0 until n) { val wi = wts[i]; if (wi <= 0.0) continue; val b = basis(i); val d = dch[ch][i]; for (r in 0 until nb) atb[r] += wi * b[r] * d }
+                val cf = solveN(ata, atb)
                 if (cf == null) { ok = false; break }
                 coefs[ch] = cf
             }
@@ -396,7 +407,7 @@ object Finishing {
             if (iter == 2) break
             for (i in 0 until n) {
                 val b = basis(i); var e2 = 0.0
-                for (ch in 0..2) { val c = coefs[ch]; val e = dch[ch][i] - (c[0] * b[0] + c[1] * b[1] + c[2] * b[2] + c[3] * b[3]); e2 += e * e }
+                for (ch in 0..2) { val c = coefs[ch]; var fv = 0.0; for (r in 0 until nb) fv += c[r] * b[r]; val e = dch[ch][i] - fv; e2 += e * e }
                 res[i] = kotlin.math.sqrt(e2)
             }
             val sorted = res.copyOf().also { it.sort() }
@@ -406,30 +417,33 @@ object Finishing {
                 if (lum[i] <= ONE) { wts[i] = 0.0; continue }
                 val u = res[i] / (3 * sc); wts[i] = if (u < 1) (1 - u * u) * (1 - u * u) else 0.0; if (wts[i] > 0) kept++
             }
-            if (kept < 8) for (i in 0 until n) wts[i] = if (lum[i] > ONE) 1.0 else 0.0
+            if (kept < 2 * nb) for (i in 0 until n) wts[i] = if (lum[i] > ONE) 1.0 else 0.0
         }
         for (ch in 0..2) {
             val coef = coefs[ch]
             for (i in 0 until n) {
                 val b = basis(i)
-                grid[ch][i] = lum[i] * (1f + (coef[0] * b[0] + coef[1] * b[1] + coef[2] * b[2] + coef[3] * b[3]).toFloat())
+                var fv = 0.0; for (r in 0 until nb) fv += coef[r] * b[r]
+                grid[ch][i] = lum[i] * (1f + fv.toFloat())
             }
         }
     }
 
-    private fun solve4(a0: Array<DoubleArray>, b0: DoubleArray): DoubleArray? {
-        val a = Array(4) { r -> DoubleArray(5) { c -> if (c < 4) a0[r][c] else b0[r] } }
-        for (col in 0..3) {
+    /** Sistema linear pequeno (eliminação de Gauss com pivô). null se não tiver solução estável. */
+    private fun solveN(a0: Array<DoubleArray>, b0: DoubleArray): DoubleArray? {
+        val n = b0.size
+        val a = Array(n) { r -> DoubleArray(n + 1) { c -> if (c < n) a0[r][c] else b0[r] } }
+        for (col in 0 until n) {
             var piv = col
-            for (r in col + 1..3) if (abs(a[r][col]) > abs(a[piv][col])) piv = r
+            for (r in col + 1 until n) if (abs(a[r][col]) > abs(a[piv][col])) piv = r
             if (abs(a[piv][col]) < 1e-9) return null
             val t = a[col]; a[col] = a[piv]; a[piv] = t
-            for (r in 0..3) if (r != col) {
+            for (r in 0 until n) if (r != col) {
                 val f = a[r][col] / a[col][col]
-                for (c in col..4) a[r][c] -= f * a[col][c]
+                for (c in col..n) a[r][c] -= f * a[col][c]
             }
         }
-        return DoubleArray(4) { a[it][4] / a[it][it] }
+        return DoubleArray(n) { a[it][n] / a[it][it] }
     }
 
     private fun bicubic(g: FloatArray, gx: Int, gy: Int, fx: Float, fy: Float): Float {

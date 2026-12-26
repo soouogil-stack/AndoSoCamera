@@ -33,10 +33,14 @@ object AppLog {
         i("app", "Aberto · Android ${android.os.Build.VERSION.RELEASE} · ${android.os.Build.MODEL}")
     }
 
+    /** Cópia de cada linha (refazer capturas no computador mostra o mesmo registro do celular). */
+    var echo: ((String) -> Unit)? = null
+
     @Synchronized
     fun i(tag: String, msg: String) {
         val line = "${fmt.format(Date())} [$tag] $msg"
-        Log.i("AndoSo", line)
+        try { Log.i("AndoSo", line) } catch (_: Throwable) {}
+        echo?.invoke(line)
         lines.addLast(line)
         while (lines.size > MAX_LINES) lines.removeFirst()
         try { file?.appendText(line + "\n") } catch (_: Exception) {}

@@ -21,12 +21,23 @@ object SkyFinish {
 
     class Out(val pixels: IntArray, val info: String)
 
+    /** Só no computador: imagens internas do acabamento para diagnóstico. */
+    var debug: ((String, FloatArray) -> Unit)? = null
+
     /** [m] = média linear já na cor da câmera (w*h*3), sobrescrita. null = céu pequeno demais para medir. */
     /** [satFrac]: fração das sub-pilhas em que o pixel estourou no sensor (soma parada); no chão vira branco. */
     fun render(m: FloatArray, w: Int, h: Int, sk: Sky, skyPct: Int, satFrac0: FloatArray? = null): Out? {
         val n = w * h
         // borda do estourado suave (~2 px): sem chuvisco branco onde o ruído passa e volta do limite
         val satFrac = satFrac0?.also { boxBlur(it, w, h, 2) }
+        // quanto cada pixel é "chão de dentro": 0 no céu e na faixa de ~60 px junto da borda, 1 mais para dentro.
+        // Mancha pequena marcada como chão (halo da torre, beirada) não chega a 1: fica com o tratamento do céu.
+        val deep = FloatArray(n) { 1f - sk.weight(it % w, it / w) }
+        run {
+            val r = max(8, w / 64)
+            boxBlur(deep, w, h, r); boxBlur(deep, w, h, r)
+            for (p in 0 until n) deep[p] = ((deep[p] - 0.5f) * 2f).coerceIn(0f, 1f)
+        }
         // 1) escala pelo topo do céu (luzes do chão passam disso e continuam guardadas).
         //    O histograma vai até 8 (antes ia até 1): perto das bordas a vinheta corrigida passa de 1, e uma nuvem
         //    clara ali era cortada inteira — cada cor num contorno — e virava a mancha verde lisa com borda de
@@ -43,6 +54,7 @@ object SkyFinish {
         val hi = raw.copyOf()
         // fundo (brilho da cidade e cor das bordas) medido no céu e tirado da foto inteira: sem emenda no mapa
         Finishing.removeGradient(hi, w, h, sk, everywhere = true)
+        debug?.let { d -> d("raw", FloatArray(n * 3) { raw[it] / 4080f }); d("grad", FloatArray(n * 3) { hi[it] / 4080f }) }
         for (q in 0 until n * 3) m[q] = hi[q] / 4080f
         fun skyVal(q: Int) = hi[q] / 4080f
         // 2) cor do fundo neutra, medida no céu, aplicada em tudo
@@ -76,6 +88,27 @@ object SkyFinish {
             val k = p * 3
             for (c in 0..2) m[k + c] = (m[k + c] - bg[c] + bgMean).coerceAtLeast(0f)
         }
+        // brilho da cidade que estourou o sensor no céu e junto da borda (acima dos telhados): ali não há
+        // informação; tirar o fundo dele deixava a cúpula amarela e, no chão, a faixa branca (25/12 21:04).
+        // Fica com o céu em volta continuado para dentro (preenchimento suave a partir das bordas).
+        // Luz estourada no chão de dentro continua branca (mais abaixo).
+        if (satFrac != null && satFrac.any { it > 0.02f }) {
+            // a borda do estourado (estourou só em parte dos quadros, o sensor já perde a cor perto do limite)
+            // entra junto: alargada ~4 px e qualquer estouro em 1/3 dos quadros já conta inteiro
+            val satWide = satFrac.copyOf().also { boxBlur(it, w, h, 4) }
+            // só área grande estourada (o clarão da cidade); luz pequena (luz da torre, poste longe) fica como está
+            val big = bigSaturated(satFrac, w, h)
+            for (p in 0 until n) satWide[p] = if (big[p]) (max(satWide[p], satFrac[p]) * 3f).coerceAtMost(1f) else 0f
+            debug?.let { d -> d("satWide", satWide); d("satFrac", satFrac.copyOf()); d("deep", deep) }
+            val filled = growFill(m, w, h) { p -> satWide[p] < 0.5f && sk.weight(p % w, p / w) > 0.5f }
+            for (p in 0 until n) {
+                val wt = sk.weight(p % w, p / w)
+                val sv = satWide[p] * (wt + (1f - wt) * (1f - deep[p]))
+                if (sv <= 0f) continue
+                val k = p * 3
+                for (c in 0..2) m[k + c] = m[k + c] * (1f - sv) + filled[k + c] * sv
+            }
+        }
         val p16 = Finishing.percentileOf(hl, tl, 0.16f) / (bins - 1)
         val p50 = Finishing.percentileOf(hl, tl, 0.5f) / (bins - 1)
         val sigma = max(1e-5f, p50 - p16)
@@ -85,12 +118,6 @@ object SkyFinish {
         val nS = asinh(kS)
         val inv = 1f / (topS - black)
         fun curve(v: Float) = asinh(kS * ((v - black) * inv).coerceAtLeast(0f)) / nS   // sem teto
-        // 4) quanto cada pixel é "chão de dentro": 0 no céu e na faixa de ~60 px junto da borda, 1 mais para dentro.
-        //    Mancha pequena marcada como chão (halo da torre, beirada) não chega a 1: fica com o tratamento do céu.
-        val deep = FloatArray(n) { 1f - sk.weight(it % w, it / w) }
-        val r = max(8, w / 64)
-        boxBlur(deep, w, h, r); boxBlur(deep, w, h, r)
-        for (p in 0 until n) deep[p] = ((deep[p] - 0.5f) * 2f).coerceIn(0f, 1f)
         // 5) chão de dentro: como ele é (sem tirar o fundo da cidade), curva suave pelo próprio brilho, luzes sem estourar
         val gs = FloatArray((n + 2) / 3); var gn = 0
         q = 0
@@ -111,22 +138,26 @@ object SkyFinish {
         val bTop = if (bn > 50) { val s0 = bs.copyOf(bn); s0.sort(); s0[((bn - 1) * 0.995f).toInt()] } else 1f
         val comp = Knee(KNEE, bTop)
         val out = IntArray(n * 3)
-        val yy = FloatArray(3)
+        val yy = FloatArray(3); val yc = FloatArray(3); val yg = FloatArray(3)
         for (p in 0 until n) {
             val k = p * 3
             val wt = sk.weight(p % w, p / w)
             for (c in 0..2) yy[c] = curve(m[k + c])
-            if (wt < 1f) {
-                val ym = max(yy[0], max(yy[1], yy[2]))
-                val f = if (ym > KNEE) comp.map(ym) / ym else 1f
-                for (c in 0..2) yy[c] = yy[c] * (wt + f * (1f - wt))
+            if (wt >= 1f) {
+                for (c in 0..2) out[k + c] = (yy[c].coerceIn(0f, 1f) * 4080f).roundToInt()
+                continue
             }
+            // parte do chão do pixel: junto da borda, a curva do céu com as luzes comprimidas (céu marcado como chão
+            // por engano fica igual ao céu); mais para dentro, a curva do chão
+            val ym = max(yy[0], max(yy[1], yy[2]))
+            val f = if (ym > KNEE) comp.map(ym) / ym else 1f
+            for (c in 0..2) { yc[c] = (yy[c] * f).coerceIn(0f, 1f); yg[c] = (asinh(kG * raw[k + c] / 4080f / gTop) / nG).coerceIn(0f, 1f) }
             val d = deep[p]
-            // estourado no sensor = "pelo menos isto de claro": no chão vai para o branco (não fica cinza)
-            val sw = if (satFrac != null && wt < 1f) satFrac[p] * (1f - wt) else 0f
+            val sw = if (satFrac != null) satFrac[p] * (1f - wt) * d else 0f
             for (c in 0..2) {
-                var y = yy[c].coerceIn(0f, 1f)
-                if (d > 0f) y = y * (1f - d) + (asinh(kG * raw[k + c] / 4080f / gTop) / nG).coerceIn(0f, 1f) * d
+                val ground = yc[c] * (1f - d) + yg[c] * d
+                var y = yy[c].coerceIn(0f, 1f) * wt + ground * (1f - wt)
+                // estourado no sensor = "pelo menos isto de claro": no chão vai para o branco (não fica cinza)
                 if (sw > 0f) y += (1f - y) * sw
                 out[k + c] = (y * 4080f).roundToInt()
             }
@@ -137,6 +168,93 @@ object SkyFinish {
         // só converte para 8 bits com pontilhado (o realce já foi feito acima)
         Finishing.finish(out, w, h, sk, false, false, px)
         return Out(px, info)
+    }
+
+    /**
+     * Regiões estouradas grandes (≥ 0,3% da foto, ligadas entre si), em 1/4 da resolução: o clarão da cidade.
+     * Luz pequena estourada (luz da torre, um poste) não entra. Devolve o mapa em resolução cheia, alargado ~8 px.
+     */
+    private fun bigSaturated(sat: FloatArray, w: Int, h: Int): BooleanArray {
+        val f = 4
+        val lw = (w + f - 1) / f; val lh = (h + f - 1) / f; val ln = lw * lh
+        val s = FloatArray(ln); val c = IntArray(ln)
+        for (y in 0 until h) for (x in 0 until w) { val q = (y / f) * lw + x / f; s[q] += sat[y * w + x]; c[q]++ }
+        // célula de 4x4 quase toda estourada: os pontinhos de luz da torre (separados) não emendam no clarão
+        val on = BooleanArray(ln) { c[it] > 0 && s[it] / c[it] > 0.5f }
+        val big = BooleanArray(ln)
+        val seen = BooleanArray(ln)
+        val queue = IntArray(ln)
+        val minArea = (ln * 0.003f).toInt().coerceAtLeast(16)
+        for (start in 0 until ln) {
+            if (!on[start] || seen[start]) continue
+            var qh = 0; var qt = 0; queue[qt++] = start; seen[start] = true
+            while (qh < qt) {
+                val q = queue[qh++]; val qx = q % lw; val qy = q / lw
+                for (d in 0..3) {
+                    val xx = qx + intArrayOf(1, -1, 0, 0)[d]; val yy = qy + intArrayOf(0, 0, 1, -1)[d]
+                    if (xx !in 0 until lw || yy !in 0 until lh) continue
+                    val r = yy * lw + xx
+                    if (on[r] && !seen[r]) { seen[r] = true; queue[qt++] = r }
+                }
+            }
+            if (qt >= minArea) for (t in 0 until qt) big[queue[t]] = true
+        }
+        val grow = FloatArray(ln) { if (big[it]) 1f else 0f }.also { boxBlur(it, lw, lh, 2) }
+        return BooleanArray(w * h) { p -> grow[(p / w / f) * lw + (p % w) / f] > 0f }
+    }
+
+    /**
+     * Preenche o que não é [source] crescendo a partir da borda (em 1/4 da resolução): cada pixel do buraco fica com
+     * a média dos vizinhos já preenchidos, de fora para dentro; depois suaviza. O miolo fica com o tom da borda.
+     */
+    private fun growFill(v: FloatArray, w: Int, h: Int, source: (Int) -> Boolean): FloatArray {
+        val f = 4
+        val lw = (w + f - 1) / f; val lh = (h + f - 1) / f; val ln = lw * lh
+        val lv = FloatArray(ln * 3); val cntS = IntArray(ln); val cntA = IntArray(ln)
+        for (y in 0 until h) for (x in 0 until w) {
+            val p = y * w + x; val q = (y / f) * lw + x / f
+            cntA[q]++
+            if (!source(p)) continue
+            cntS[q]++
+            for (c in 0..2) lv[q * 3 + c] += v[p * 3 + c]
+        }
+        val ok = BooleanArray(ln)
+        for (q in 0 until ln) if (cntS[q] * 2 >= cntA[q] && cntS[q] > 0) { ok[q] = true; for (c in 0..2) lv[q * 3 + c] /= cntS[q] }
+        if (ok.none { it }) return v.copyOf()
+        var guard = 0
+        while (ok.any { !it } && guard++ < lw + lh) {
+            val add = ArrayList<Int>()
+            val acc = FloatArray(3)
+            for (q in 0 until ln) {
+                if (ok[q]) continue
+                val qx = q % lw; val qy = q / lw
+                var k = 0; acc.fill(0f)
+                for (dy in -1..1) for (dx in -1..1) {
+                    val xx = qx + dx; val yy = qy + dy
+                    if (xx !in 0 until lw || yy !in 0 until lh) continue
+                    val r = yy * lw + xx
+                    if (ok[r]) { k++; for (c in 0..2) acc[c] += lv[r * 3 + c] }
+                }
+                if (k > 0) { for (c in 0..2) lv[q * 3 + c] = acc[c] / k; add.add(q) }
+            }
+            for (q in add) ok[q] = true
+        }
+        // suaviza o preenchido (as frentes de crescimento deixam ondas)
+        val ch = Array(3) { c -> FloatArray(ln) { lv[it * 3 + c] } }
+        for (c in 0..2) { boxBlur(ch[c], lw, lh, 6); boxBlur(ch[c], lw, lh, 6) }
+        val out = FloatArray(w * h * 3)
+        for (y in 0 until h) for (x in 0 until w) {
+            val fx = ((x + 0.5f) / f - 0.5f).coerceIn(0f, lw - 1f); val fy = ((y + 0.5f) / f - 0.5f).coerceIn(0f, lh - 1f)
+            val x0 = fx.toInt().coerceAtMost(max(0, lw - 2)); val y0 = fy.toInt().coerceAtMost(max(0, lh - 2))
+            val x1 = minOf(x0 + 1, lw - 1); val y1 = minOf(y0 + 1, lh - 1)
+            val tx = fx - x0; val ty = fy - y0
+            val p = (y * w + x) * 3
+            for (c in 0..2) {
+                val a = ch[c]
+                out[p + c] = (a[y0 * lw + x0] * (1 - tx) + a[y0 * lw + x1] * tx) * (1 - ty) + (a[y1 * lw + x0] * (1 - tx) + a[y1 * lw + x1] * tx) * ty
+            }
+        }
+        return out
     }
 
     /** k da curva asinh que leva [x] (fração do topo) a [target] de cinza. */
