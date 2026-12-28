@@ -31,6 +31,7 @@ object SkyFinish {
         val n = w * h
         // borda do estourado suave (~2 px): sem chuvisco branco onde o ruído passa e volta do limite
         val satFrac = satFrac0?.also { boxBlur(it, w, h, 2) }
+        val ringInfo = flattenRings(m, w, h, sk, satFrac)
         // quanto cada pixel é "chão de dentro": 0 no céu e na faixa de ~60 px junto da borda, 1 mais para dentro.
         // Mancha pequena marcada como chão (halo da torre, beirada) não chega a 1: fica com o tratamento do céu.
         val deep = FloatArray(n) { 1f - sk.weight(it % w, it / w) }
@@ -181,7 +182,7 @@ object SkyFinish {
             }
         }
         val info = "fundo ${"%.4f".format(bgMean)} · ruído ${"%.4f".format(sigma)} · curva k=${"%.0f".format(kS)} · céu $skyPct%" +
-            (if (gn > 200) " · chão k=${"%.0f".format(kG)}" else "")
+            (if (gn > 200) " · chão k=${"%.0f".format(kG)}" else "") + " · anéis $ringInfo"
         val px = IntArray(n)
         // só converte para 8 bits com pontilhado (o realce já foi feito acima)
         Finishing.finish(out, w, h, sk, false, false, px)
@@ -307,6 +308,110 @@ object SkyFinish {
             }
         }
         return out
+    }
+
+    /**
+     * Anéis em volta do centro (27/12): a correção de vinheta deixa o meio ~7% escuro, as bordas ~4% e os cantos
+     * até ~20% claros, com degraus perto de 30%, 60% e 80% do raio. Igual em 5 capturas de noites e direções
+     * diferentes (é da lente/correção, não do céu), só a força muda (0,3 a 1,7x: parte é preto do sensor
+     * multiplicado pela vinheta). O realce do céu escuro transformava isso em anéis e cantos claros.
+     * Com quase tudo céu, o perfil é medido na própria foto (mediana por anel, tirado o degradê reto da cidade);
+     * com chão na foto (a luz perto do horizonte enganaria os anéis de baixo), usa a forma medida e só a força
+     * sai da foto. Raio: do centro da imagem até o canto = 1.
+     */
+    private val RING_SHAPE = floatArrayOf(
+        -0.0711f, -0.0713f, -0.0714f, -0.0720f, -0.0726f, -0.0717f, -0.0698f, -0.0678f, -0.0655f, -0.0623f,
+        -0.0584f, -0.0538f, -0.0485f, -0.0432f, -0.0388f, -0.0346f, -0.0303f, -0.0270f, -0.0251f, -0.0236f,
+        -0.0214f, -0.0180f, -0.0139f, -0.0089f, -0.0031f, 0.0037f, 0.0113f, 0.0197f, 0.0286f, 0.0348f,
+        0.0350f, 0.0334f, 0.0347f, 0.0374f, 0.0391f, 0.0396f, 0.0396f, 0.0397f, 0.0392f, 0.0406f,
+        0.0483f, 0.0580f, 0.0662f, 0.0777f, 0.0931f, 0.1109f, 0.1325f, 0.1561f, 0.1780f, 0.1970f)
+
+    private fun flattenRings(m: FloatArray, w: Int, h: Int, sk: Sky, satFrac: FloatArray?): String {
+        val nb = RING_SHAPE.size
+        val f = 4
+        val lw = w / f; val lh = h / f; val ln = lw * lh
+        val cx = w / 2.0; val cy = h / 2.0; val half = kotlin.math.hypot(cx, cy)
+        val lum = FloatArray(ln); val ok = BooleanArray(ln); val rc = FloatArray(ln)
+        for (q in 0 until ln) {
+            val qx = q % lw; val qy = q / lw
+            var s = 0f; var k = 0
+            for (yy in qy * f until qy * f + f) for (xx in qx * f until qx * f + f) {
+                val p = yy * w + xx
+                if (sk.weight(xx, yy) < 0.5f || (satFrac != null && satFrac[p] > 0.02f)) continue
+                val i = p * 3; s += m[i] + 2f * m[i + 1] + m[i + 2]; k++
+            }
+            rc[q] = (kotlin.math.hypot(qx * f + f / 2.0 - cx, qy * f + f / 2.0 - cy) / half).toFloat()
+            if (k * 2 >= f * f && s > 0f) { lum[q] = s / (4f * k); ok[q] = true }
+        }
+        val nOk = ok.count { it }
+        if (nOk < ln / 4) return "-"
+        val free = nOk >= ln * 0.85
+        fun bin(r: Float) = (r * nb).toInt().coerceIn(0, nb - 1)
+        fun interp(t: FloatArray, r: Float): Float {
+            val x = (r * nb - 0.5f).coerceIn(0f, nb - 1f); val i = x.toInt().coerceAtMost(nb - 2); val u = x - i
+            return t[i] * (1 - u) + t[i + 1] * u
+        }
+        val ring = FloatArray(nb)
+        // degradê reto (a cidade de um lado) e anéis medidos juntos, 3 voltas
+        val pl = DoubleArray(3)
+        val wts = FloatArray(ln) { if (ok[it]) 1f else 0f }
+        var amp = 0f
+        repeat(3) {
+            // plano: lum/(1+anel) = a + b·x + c·y (resistente: célula fora de 2,5 desvios sai)
+            repeat(3) {
+                val ata = Array(3) { DoubleArray(3) }; val atb = DoubleArray(3)
+                for (q in 0 until ln) {
+                    if (wts[q] <= 0f) continue
+                    val x = (q % lw) / (lw - 1.0) * 2 - 1; val y = (q / lw) / (lh - 1.0) * 2 - 1
+                    val b = doubleArrayOf(1.0, x, y); val v = lum[q] / (1f + interp(ring, rc[q]))
+                    for (i in 0..2) { atb[i] += b[i] * v; for (j in 0..2) ata[i][j] += b[i] * b[j] }
+                }
+                val c = Finishing.solveN(ata, atb) ?: return "-"
+                c.copyInto(pl)
+                val res = ArrayList<Float>()
+                for (q in 0 until ln) if (ok[q]) {
+                    val x = (q % lw) / (lw - 1.0) * 2 - 1; val y = (q / lw) / (lh - 1.0) * 2 - 1
+                    res += (lum[q] / (1f + interp(ring, rc[q])) - (pl[0] + pl[1] * x + pl[2] * y)).toFloat()
+                }
+                val ad = res.map { kotlin.math.abs(it) }.sorted()[res.size / 2] * 1.4826f
+                var j = 0
+                for (q in 0 until ln) if (ok[q]) { wts[q] = if (kotlin.math.abs(res[j]) <= 2.5f * ad) 1f else 0f; j++ }
+            }
+            val ratio = FloatArray(ln)
+            for (q in 0 until ln) if (ok[q]) {
+                val x = (q % lw) / (lw - 1.0) * 2 - 1; val y = (q / lw) / (lh - 1.0) * 2 - 1
+                ratio[q] = (lum[q] / (pl[0] + pl[1] * x + pl[2] * y).coerceAtLeast(1e-9)).toFloat()
+            }
+            if (free) {
+                // mediana por anel; anel com pouco céu fica com o vizinho
+                val lists = Array(nb) { ArrayList<Float>() }
+                for (q in 0 until ln) if (ok[q]) lists[bin(rc[q])] += ratio[q]
+                val med = FloatArray(nb) { Float.NaN }
+                // abaixo da mediana (30%): estrela, Via Láctea e o clarão junto da borda só clareiam, não puxam o anel
+                for (b in 0 until nb) if (lists[b].size >= 20) { val s = lists[b].sorted(); med[b] = s[(s.size * 0.3f).toInt()] }
+                for (b in 0 until nb) if (med[b].isNaN()) med[b] = (1 until nb).asSequence().flatMap { d -> sequenceOf(b - d, b + d) }
+                    .firstOrNull { it in 0 until nb && !med[it].isNaN() }?.let { med[it] } ?: 1f
+                val all = (0 until ln).filter { ok[it] }.map { ratio[it] }.sorted()
+                val norm = all[(all.size * 0.3f).toInt()]
+                for (b in 0 until nb) ring[b] = (med[b] / norm - 1f).coerceIn(-0.3f, 0.5f)
+            } else {
+                // só a força da forma medida: mínimos quadrados de (razão - 1) contra a forma
+                var sxy = 0.0; var sxx = 0.0
+                for (q in 0 until ln) if (ok[q] && wts[q] > 0f) { val s = interp(RING_SHAPE, rc[q]); sxy += s * (ratio[q] - 1.0); sxx += s * s }
+                // com chão e nuvem a força sai menos certa: no máximo a força típica (1x), para não exagerar
+                amp = if (sxx > 0) (sxy / sxx).toFloat().coerceIn(0f, 1f) else 0f
+                for (b in 0 until nb) ring[b] = RING_SHAPE[b] * amp
+            }
+        }
+        for (y in 0 until h) for (x in 0 until w) {
+            val r = (kotlin.math.hypot(x + 0.5 - cx, y + 0.5 - cy) / half).toFloat()
+            val g = 1f / (1f + interp(ring, r))
+            val i = (y * w + x) * 3
+            m[i] *= g; m[i + 1] *= g; m[i + 2] *= g
+        }
+        debug?.let { d -> d("ring", FloatArray(nb) { ring[it] }) }
+        val lo = ring.minOrNull() ?: 0f; val hi = ring.maxOrNull() ?: 0f
+        return (if (free) "medidos" else "forma x${"%.1f".format(amp)}") + " (${"%+.0f".format(lo * 100)}%..${"%+.0f".format(hi * 100)}%)"
     }
 
     /**

@@ -431,7 +431,7 @@ object Finishing {
     }
 
     /** Sistema linear pequeno (eliminação de Gauss com pivô). null se não tiver solução estável. */
-    private fun solveN(a0: Array<DoubleArray>, b0: DoubleArray): DoubleArray? {
+    internal fun solveN(a0: Array<DoubleArray>, b0: DoubleArray): DoubleArray? {
         val n = b0.size
         val a = Array(n) { r -> DoubleArray(n + 1) { c -> if (c < n) a0[r][c] else b0[r] } }
         for (col in 0 until n) {
