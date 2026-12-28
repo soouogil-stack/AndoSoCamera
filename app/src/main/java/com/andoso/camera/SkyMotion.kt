@@ -161,18 +161,31 @@ class SkyMotion(private val w: Int, private val h: Int, private val photoDeg: In
         // Mancha que não chega lá é céu: solta no céu (nuvem parada, ponto parado) ou pequena na beirada de cima/lado
         // (a faixa da borda que sai da foto com o giro virava chão e saía em blocos claros, 24/12 22:32).
         // Só fica chão sem tocar o pé se for grande e encostar numa beirada (galho ou telhado entrando pelo lado).
+        // Regra da nuvem (3.14): mancha grande que encosta só no lado e fica bem acima do chão de verdade é nuvem
+        // clara parada (25/12 23:15: 7% da foto, encostada na beirada esquerda, 18% da altura acima dos telhados).
+        // Fica chão se encostar na beirada de cima (galho, marquise) ou se descer até perto do chão (telhado pelo lado).
+        // Altura medida a partir do pé da foto (giro do EXIF): d = blocos acima do pé; col = posição ao longo do pé.
+        val nCol = if (photoDeg == 90 || photoDeg == 270) bh else bw
+        val depth = if (photoDeg == 90 || photoDeg == 270) bw else bh
+        fun colOf(qx: Int, qy: Int) = if (photoDeg == 90 || photoDeg == 270) qy else qx
+        fun dOf(qx: Int, qy: Int) = when (photoDeg) { 90 -> bw - 1 - qx; 180 -> qy; 270 -> qx; else -> bh - 1 - qy }
         java.util.Arrays.fill(seen, false)
-        var dropped = 0
+        val comp = IntArray(nb) { -1 }
+        val compFoot = ArrayList<Boolean>(); val compTop = ArrayList<Boolean>(); val compTouch = ArrayList<Boolean>()
+        val compSize = ArrayList<Int>()
         for (start in 0 until nb) {
             if (seen[start] || grown[start]) continue
+            val id = compSize.size
             var qh = 0; var qt = 0; queue[qt++] = start; seen[start] = true
-            var touches = false
-            var foot = false
+            var touches = false; var foot = false; var top = false
             while (qh < qt) {
                 val q = queue[qh++]
+                comp[q] = id
                 val qx = q % bw; val qy = q / bw
                 if (qx == 0 || qy == 0 || qx == bw - 1 || qy == bh - 1) touches = true
-                if (when (photoDeg) { 90 -> qx == bw - 1; 180 -> qy == 0; 270 -> qx == 0; else -> qy == bh - 1 }) foot = true
+                val d = dOf(qx, qy)
+                if (d == 0) foot = true
+                if (d == depth - 1) top = true
                 for ((dx, dy) in NEIGHBORS) {
                     val xx = qx + dx; val yy = qy + dy
                     if (xx !in 0 until bw || yy !in 0 until bh) continue
@@ -180,7 +193,29 @@ class SkyMotion(private val w: Int, private val h: Int, private val photoDeg: In
                     if (!seen[nq] && !grown[nq]) { seen[nq] = true; queue[qt++] = nq }
                 }
             }
-            if (!foot && (!touches || qt < 0.03f * nb)) { for (t in 0 until qt) grown[queue[t]] = true; dropped += qt }
+            compFoot.add(foot); compTop.add(top); compTouch.add(touches); compSize.add(qt)
+        }
+        // altura do chão de verdade (o que encosta no pé) em cada coluna; -1 = sem chão nessa coluna
+        val footTop = IntArray(nCol) { -1 }
+        // ponto mais baixo de cada mancha solta em cada coluna
+        val nComp = compSize.size
+        val gap = IntArray(nComp) { Int.MAX_VALUE }
+        for (q in 0 until nb) { val id = comp[q]; if (id >= 0 && compFoot[id]) {
+            val qx = q % bw; val qy = q / bw; val c = colOf(qx, qy); footTop[c] = max(footTop[c], dOf(qx, qy)) } }
+        for (q in 0 until nb) { val id = comp[q]; if (id >= 0 && !compFoot[id]) {
+            val qx = q % bw; val qy = q / bw
+            val g = dOf(qx, qy) - footTop[colOf(qx, qy)]
+            if (g < gap[id]) gap[id] = g } }
+        var dropped = 0; var clouds = 0
+        for (id in 0 until nComp) {
+            if (compFoot[id]) continue
+            val big = compSize[id] >= 0.03f * nb
+            val keep = compTouch[id] && big && (compTop[id] || gap[id] <= 0.06f * depth)
+            if (!keep) {
+                if (compTouch[id] && big) clouds++
+                for (q in 0 until nb) if (comp[q] == id) grown[q] = true
+                dropped += compSize[id]
+            }
         }
         // meia resolução: blocos, e perto da borda céu/chão vale o pixel
         val m = tmp
@@ -218,7 +253,7 @@ class SkyMotion(private val w: Int, private val h: Int, private val photoDeg: In
         }
         val skyFrac = full.average()
         val groundBlocks = grown.count { !it }
-        info = "${(skyFrac * 100).toInt()}% céu · $groundBlocks blocos de chão" + if (dropped > 0) " ($dropped soltos viraram céu)" else ""
+        info = "${(skyFrac * 100).toInt()}% céu · $groundBlocks blocos de chão" + (if (dropped > 0) " ($dropped soltos viraram céu)" else "") + (if (clouds > 0) " · $clouds nuvem(ns) parada(s) devolvida(s) ao céu" else "")
         return full
     }
 
