@@ -321,15 +321,43 @@ class RawStacker(
         trackHot(l)
         fixHot(l)
         val all = detectStars(l)
+        val shape = lastShape
         val r0 = ref
+        // a base fica guardada até o quadro seguinte confirmar que ela não saiu tremida (toque no botão,
+        // celular escorregando): base tremida deslocava a referência e o app recusava os quadros bons (26/12 04:20)
+        val pb = pendL
+        if (r0 != null && pb != null) {
+            val ps = pendShape
+            if (!ps.isNaN() && !shape.isNaN() && ps > SHAKE_MIN_PX && ps > SHAKE_RATIO * shape) {
+                pendL = null; pendRaw = null; pendSat = null
+                added--; rejected++
+                AppLog.i("raw", "quadro base tremido (estrelas de ${"%.1f".format(ps)} px contra ${"%.1f".format(shape)} px): " +
+                    "deixado de fora, este vira a base")
+                setBase(all, l, lRaw, shape, sat)
+                AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
+                return true
+            }
+            if (!ps.isNaN() && !shape.isNaN() && shape > SHAKE_MIN_PX && shape > SHAKE_RATIO * ps) {
+                rejected++
+                lastInfo = "tremido (estrelas de ${"%.1f".format(shape)} px contra ${"%.1f".format(ps)} px), deixado de fora"
+                AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
+                return true
+            }
+            flushBase()
+        } else if (r0 != null && !shape.isNaN() && goodShapes.size >= 2) {
+            // tremida no meio da captura: estrelas bem maiores que nos quadros bons
+            val med = goodShapes.sorted()[goodShapes.size / 2]
+            if (shape > SHAKE_MIN_PX && shape > SHAKE_RATIO * med) {
+                rejected++
+                lastInfo = "tremido (estrelas de ${"%.1f".format(shape)} px contra ${"%.1f".format(med)} px), deixado de fora"
+                AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
+                return true
+            }
+        }
         if (r0 == null) {
-            ref = all
-            firstRaw = all; stillCount = IntArray(all.size)
-            refTime = clock()
-            accumulate(l, null, lRaw)
-            added++
-            lastInfo = "base · ${all.size} estrelas"
+            setBase(all, l, lRaw, shape, sat)
         } else {
+            if (!shape.isNaN() && goodShapes.size < 12) goodShapes += shape
             val minutes = (clock() - refTime) / 60000.0
             markFixed(all, minutes)
             val stars = withoutFixed(all)
@@ -403,6 +431,36 @@ class RawStacker(
         }
         AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
         return true
+    }
+
+    // --- base guardada até ser confirmada (tremida) ---
+    private var pendL: FloatArray? = null
+    private var pendRaw: FloatArray? = null
+    private var pendSat: BooleanArray? = null
+    private var pendShape = Float.NaN
+    private val goodShapes = ArrayList<Float>()
+    /** Estrela tremida: eixo maior acima de 2 px e 1,6x o dos quadros bons (estrela parada mede ~1 px). */
+    private val SHAKE_MIN_PX = 2.0f
+    private val SHAKE_RATIO = 1.6f
+
+    private fun setBase(all: List<Star>, l: FloatArray, lRaw: FloatArray?, shape: Float, sat: BooleanArray) {
+        ref = all
+        firstRaw = all; stillCount = IntArray(all.size); fixedPts.clear()
+        refTime = clock()
+        pendL = l.copyOf(); pendRaw = lRaw?.copyOf(); pendSat = sat.copyOf(); pendShape = shape
+        goodShapes.clear(); if (!shape.isNaN()) goodShapes += shape
+        added++
+        lastInfo = "base · ${all.size} estrelas" + if (!shape.isNaN()) " · estrela ${"%.1f".format(shape)} px" else ""
+    }
+
+    /** Soma a base guardada (o quadro seguinte confirmou que ela está boa, ou a captura acabou). */
+    private fun flushBase() {
+        val pl = pendL ?: return
+        val keep = satBuf
+        satBuf = pendSat
+        accumulate(pl, null, pendRaw)
+        satBuf = keep
+        pendL = null; pendRaw = null; pendSat = null
     }
 
     private fun applyLensCurve(l: FloatArray) {
@@ -601,8 +659,40 @@ class RawStacker(
             if (res.size >= 45) break
             if (res.none { kotlin.math.abs(it.x - st.x) < 6 && kotlin.math.abs(it.y - st.y) < 6 }) res += st
         }
+        // forma das estrelas: celular tremido estica todas para o mesmo lado (risco curto em vez de ponto)
+        lastShape = Float.NaN
+        if (res.size >= 8) {
+            val R = 7
+            val sz = ArrayList<Float>()
+            for (st in res.take(20)) {
+                val cx = st.x.roundToInt(); val cy = st.y.roundToInt()
+                if (cx < R || cy < R || cx >= w - R || cy >= h - R) continue
+                val k = (cy / B) * bw + cx / B
+                val bg = bgB[k]; if (bg < 0f) continue
+                val th = 3f * sdB[k]
+                var s0 = 0.0; var sx = 0.0; var sy = 0.0
+                for (yy in cy - R..cy + R) for (xx in cx - R..cx + R) {
+                    val v = L[yy * w + xx] - bg; if (v <= th) continue
+                    s0 += v; sx += v * xx; sy += v * yy
+                }
+                if (s0 <= 0) continue
+                val mx = sx / s0; val my = sy / s0
+                var mxx = 0.0; var myy = 0.0; var mxy = 0.0
+                for (yy in cy - R..cy + R) for (xx in cx - R..cx + R) {
+                    val v = L[yy * w + xx] - bg; if (v <= th) continue
+                    val dx = xx - mx; val dy = yy - my
+                    mxx += v * dx * dx; myy += v * dy * dy; mxy += v * dx * dy
+                }
+                mxx /= s0; myy /= s0; mxy /= s0
+                val lmax = (mxx + myy) / 2 + sqrt(((mxx - myy) / 2) * ((mxx - myy) / 2) + mxy * mxy)
+                sz += sqrt(lmax).toFloat()
+            }
+            if (sz.size >= 6) { sz.sort(); lastShape = sz[sz.size / 2] }
+        }
         return res
     }
+    /** Tamanho (px, eixo maior) da estrela típica no último quadro; NaN se houve poucas estrelas para medir. */
+    private var lastShape = Float.NaN
 
     private fun lum(l: FloatArray, k: Int) = (l[k] + 2f * l[k + 1] + l[k + 2]) / 4f
 
@@ -853,6 +943,8 @@ class RawStacker(
 
     /** Os pixels da foto final (ARGB, w*h). Sem Android: é o mesmo caminho no celular e no computador. */
     fun resultPixels(): IntArray? {
+        if (acc == null) return null
+        flushBase()
         val a = acc ?: return null
         val n = cnt!!
         val line = sky!!

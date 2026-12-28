@@ -129,6 +129,7 @@ object SkyFinish {
         val p16 = Finishing.percentileOf(hl, tl, 0.16f) / (bins - 1)
         val p50 = Finishing.percentileOf(hl, tl, 0.5f) / (bins - 1)
         val sigma = max(1e-5f, p50 - p16)
+        calmBackgroundColor(m, w, h, sk, satFrac, deep)
         val black = max(0f, bgMean - 2.5f * sigma)
         val topS = max(black + 1e-4f, Finishing.percentileOf(hl, tl, 0.9995f) / (bins - 1))
         val kS = solveK(((bgMean - black) / (topS - black)).coerceIn(1e-5f, 0.5f), 0.13f)
@@ -306,6 +307,73 @@ object SkyFinish {
             }
         }
         return out
+    }
+
+    /**
+     * Manchas de cor do fundo (verde/roxo de ~100–300 px, 26 e 27/12): o fundo já sai neutro em média, mas sobra
+     * cor em manchas médias (ruído de cor que a soma não apaga, névoa iluminada) que o realce forte do céu escuro
+     * aumenta muito. Aqui a cor do fundo em escala média (~64 px) é tirada do céu; o que tem brilho próprio
+     * acima do fundo (nebulosa, miolo da Via Láctea) é protegido, e estrela não muda (ela é pequena demais para
+     * pesar na média de 64 px). O brilho não muda: só a diferença entre as cores.
+     */
+    private fun calmBackgroundColor(m: FloatArray, w: Int, h: Int, sk: Sky, satFrac: FloatArray?, deep: FloatArray) {
+        val f = 8
+        val lw = (w + f - 1) / f; val lh = (h + f - 1) / f; val ln = lw * lh
+        val sum = FloatArray(ln * 3); val cn = FloatArray(ln)
+        for (y in 0 until h) for (x in 0 until w) {
+            val p = y * w + x
+            if (sk.weight(x, y) < 0.5f || (satFrac != null && satFrac[p] > 0.3f)) continue
+            val q = (y / f) * lw + x / f; val k = p * 3
+            sum[q * 3] += m[k]; sum[q * 3 + 1] += m[k + 1]; sum[q * 3 + 2] += m[k + 2]; cn[q] += 1f
+        }
+        val valid = (0 until ln).count { cn[it] >= f * f / 4 }
+        if (valid < ln / 4) return
+        // média das células com céu; célula sem céu fica com zero (não puxa nada depois do borrão: pesos)
+        val lum = FloatArray(ln); val d = Array(3) { FloatArray(ln) }; val wgt = FloatArray(ln)
+        for (q in 0 until ln) {
+            if (cn[q] < f * f / 4) continue
+            val r = sum[q * 3] / cn[q]; val g = sum[q * 3 + 1] / cn[q]; val b = sum[q * 3 + 2] / cn[q]
+            val l = (r + g + b) / 3f
+            lum[q] = l; d[0][q] = r - l; d[1][q] = g - l; d[2][q] = b - l; wgt[q] = 1f
+        }
+        // mediana 3x3 antes do borrão: estrela brilhante numa célula não vira mancha
+        for (c in 0..2) {
+            val src = d[c].copyOf(); val nb = FloatArray(9)
+            for (y in 0 until lh) for (x in 0 until lw) {
+                var n = 0
+                for (dy in -1..1) for (dx in -1..1) {
+                    val xx = (x + dx).coerceIn(0, lw - 1); val yy = (y + dy).coerceIn(0, lh - 1)
+                    if (wgt[yy * lw + xx] > 0f) nb[n++] = src[yy * lw + xx]
+                }
+                if (n > 0) { nb.sort(0, n); d[c][y * lw + x] = nb[n / 2] }
+            }
+        }
+        val lumB = FloatArray(ln) { lum[it] * wgt[it] }; val wB = wgt.copyOf()
+        for (c in 0..2) for (q in 0 until ln) d[c][q] *= wgt[q]
+        for (pass in 0 until 2) {
+            boxBlur(wB, lw, lh, 4); boxBlur(lumB, lw, lh, 4); for (c in 0..2) boxBlur(d[c], lw, lh, 4)
+        }
+        for (q in 0 until ln) { val ww = wB[q]; if (ww > 1e-3f) { lumB[q] /= ww; for (c in 0..2) d[c][q] /= ww } else { lumB[q] = 0f; for (c in 0..2) d[c][q] = 0f } }
+        // proteção: brilho próprio em escala média bem acima do vaivém do fundo (mediana + 3 desvios)
+        val ls = (0 until ln).filter { wgt[it] > 0f }.map { lumB[it] }.sorted()
+        val lmed = ls[ls.size / 2]
+        val dev = ls.map { kotlin.math.abs(it - lmed) }.sorted().let { it[it.size / 2] * 1.4826f }.coerceAtLeast(1e-6f)
+        val keep = FloatArray(ln) { (((lumB[it] - lmed) / dev - 3f) / 4f).coerceIn(0f, 1f) }
+        for (y in 0 until h) {
+            val fy = ((y + 0.5f) / f - 0.5f).coerceIn(0f, lh - 1f); val y0 = fy.toInt().coerceAtMost(max(0, lh - 2)); val y1 = minOf(y0 + 1, lh - 1); val ty = fy - y0
+            for (x in 0 until w) {
+                val p = y * w + x
+                val wt = sk.weight(x, y) * (1f - deep[p])
+                if (wt <= 0f) continue
+                val fx = ((x + 0.5f) / f - 0.5f).coerceIn(0f, lw - 1f); val x0 = fx.toInt().coerceAtMost(max(0, lw - 2)); val x1 = minOf(x0 + 1, lw - 1); val tx = fx - x0
+                fun bil(a: FloatArray) = (a[y0 * lw + x0] * (1 - tx) + a[y0 * lw + x1] * tx) * (1 - ty) + (a[y1 * lw + x0] * (1 - tx) + a[y1 * lw + x1] * tx) * ty
+                val s = wt * (1f - bil(keep))
+                if (s <= 0f) continue
+                val k = p * 3
+                for (c in 0..2) m[k + c] = (m[k + c] - s * bil(d[c])).coerceAtLeast(0f)
+            }
+        }
+        debug?.let { dd -> dd("calmKeep", FloatArray(w * h) { p -> keep[((p / w) / f).coerceAtMost(lh - 1) * lw + ((p % w) / f).coerceAtMost(lw - 1)] }) }
     }
 
     /** k da curva asinh que leva [x] (fração do topo) a [target] de cinza. */
