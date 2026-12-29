@@ -319,6 +319,8 @@ object SkyFinish {
      * com chão na foto (a luz perto do horizonte enganaria os anéis de baixo), usa a forma medida e só a força
      * sai da foto. Raio: do centro da imagem até o canto = 1.
      */
+    /** Primeiro anel (de 50) que segue a forma da lente em vez da medida: 40 = 80% do raio. */
+    private const val RING_CUT = 40
     private val RING_SHAPE = floatArrayOf(
         -0.0711f, -0.0713f, -0.0714f, -0.0720f, -0.0726f, -0.0717f, -0.0698f, -0.0678f, -0.0655f, -0.0623f,
         -0.0584f, -0.0538f, -0.0485f, -0.0432f, -0.0388f, -0.0346f, -0.0303f, -0.0270f, -0.0251f, -0.0236f,
@@ -394,6 +396,11 @@ object SkyFinish {
                 val all = (0 until ln).filter { ok[it] }.map { ratio[it] }.sorted()
                 val norm = all[(all.size * 0.3f).toInt()]
                 for (b in 0 until nb) ring[b] = (med[b] / norm - 1f).coerceIn(-0.3f, 0.5f)
+                // além de 80% do raio só sobram os 4 cantos, onde o brilho da cidade, a nuvem e o reflexo de poste
+                // enganam a medida (29/12 03:41: cantos a +38%, moldura clara com cantos escuros). Ali segue a forma
+                // conhecida da lente, emendada no último anel medido.
+                val off = ring[RING_CUT - 1] - RING_SHAPE[RING_CUT - 1]
+                for (b in RING_CUT until nb) ring[b] = RING_SHAPE[b] + off
             } else {
                 // só a força da forma medida: mínimos quadrados de (razão - 1) contra a forma
                 var sxy = 0.0; var sxx = 0.0
