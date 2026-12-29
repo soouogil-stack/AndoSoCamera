@@ -1,5 +1,6 @@
 package com.andoso.camera
 
+import kotlin.math.abs
 import kotlin.math.asinh
 import kotlin.math.exp
 import kotlin.math.max
@@ -27,7 +28,7 @@ object SkyFinish {
     /** [m] = média linear já na cor da câmera (w*h*3), sobrescrita. null = céu pequeno demais para medir. */
     /** [satFrac]: fração das sub-pilhas em que o pixel estourou no sensor (soma parada); no chão vira branco. */
     /** [photoDeg]: giro da foto (EXIF), para saber qual beirada é o pé da foto. */
-    fun render(m: FloatArray, w: Int, h: Int, sk: Sky, skyPct: Int, satFrac0: FloatArray? = null, photoDeg: Int = 0): Out? {
+    fun render(m: FloatArray, w: Int, h: Int, sk: Sky, skyPct: Int, satFrac0: FloatArray? = null, photoDeg: Int = 0, clear: Boolean = false): Out? {
         val n = w * h
         // borda do estourado suave (~2 px): sem chuvisco branco onde o ruído passa e volta do limite
         val satFrac = satFrac0?.also { boxBlur(it, w, h, 2) }
@@ -131,6 +132,9 @@ object SkyFinish {
         val p50 = Finishing.percentileOf(hl, tl, 0.5f) / (bins - 1)
         val sigma = max(1e-5f, p50 - p16)
         calmBackgroundColor(m, w, h, sk, satFrac, deep)
+        // céu limpo: acabamento novo no céu (o chão segue igual)
+        clearInfo = ""
+        val ySky = if (clear) clearSky(m, w, h, sk) else null
         val black = max(0f, bgMean - 2.5f * sigma)
         val topS = max(black + 1e-4f, Finishing.percentileOf(hl, tl, 0.9995f) / (bins - 1))
         val kS = solveK(((bgMean - black) / (topS - black)).coerceIn(1e-5f, 0.5f), 0.13f)
@@ -161,7 +165,7 @@ object SkyFinish {
         for (p in 0 until n) {
             val k = p * 3
             val wt = sk.weight(p % w, p / w)
-            for (c in 0..2) yy[c] = curve(m[k + c])
+            for (c in 0..2) yy[c] = if (ySky != null) ySky[k + c] else curve(m[k + c])
             if (wt >= 1f) {
                 for (c in 0..2) out[k + c] = (yy[c].coerceIn(0f, 1f) * 4080f).roundToInt()
                 continue
@@ -182,7 +186,7 @@ object SkyFinish {
             }
         }
         val info = "fundo ${"%.4f".format(bgMean)} · ruído ${"%.4f".format(sigma)} · curva k=${"%.0f".format(kS)} · céu $skyPct%" +
-            (if (gn > 200) " · chão k=${"%.0f".format(kG)}" else "") + " · anéis $ringInfo"
+            (if (gn > 200) " · chão k=${"%.0f".format(kG)}" else "") + " · anéis $ringInfo" + (if (ySky != null) " · céu limpo (acabamento novo)" else clearInfo)
         val px = IntArray(n)
         // só converte para 8 bits com pontilhado (o realce já foi feito acima)
         Finishing.finish(out, w, h, sk, false, false, px)
@@ -319,6 +323,161 @@ object SkyFinish {
      * com chão na foto (a luz perto do horizonte enganaria os anéis de baixo), usa a forma medida e só a força
      * sai da foto. Raio: do centro da imagem até o canto = 1.
      */
+    /** Céu limpo: acabamento novo (3.16). Ligado pelo empilhador quando ≥ 70% das sub-pilhas tiveram estrelas medidas. */
+    private const val CS_BG_TARGET = 0.06f    // fundo final ~15/255 (o GPT de referência deixou 11: escuro demais, apaga a Via Láctea fraca)
+    private const val CS_K = 8f               // força da curva (no brilho)
+    private const val CS_SAT = 0.5f           // cor das estrelas: metade da que a curva daria (o ruído exagera a cor das fracas)
+    private const val CS_LOCAL = 0.25f        // contraste local (Via Láctea), só no fundo
+    private const val CS_GLOW = 0.6f
+    private const val CS_MAX_STRUCT = 0.12f  // parte do fundo com estrutura grande acima da qual o céu não é tratado como limpo
+    private var clearInfo = ""          // estrela um pouco mais cheia (a própria luz espalhada ~1 px, soma igual)
+
+    private fun gauss3(a: FloatArray, w: Int, h: Int, r: Int) { repeat(3) { boxBlur(a, w, h, r) } }
+
+    /** Máximo numa janela quadrada (2r+1), no próprio vetor. */
+    private fun dilateBox(a: FloatArray, w: Int, h: Int, r: Int): FloatArray {
+        val t = FloatArray(a.size)
+        for (y in 0 until h) for (x in 0 until w) {
+            var mx = 0f
+            for (k in -r..r) { val xx = (x + k).coerceIn(0, w - 1); if (a[y * w + xx] > mx) mx = a[y * w + xx] }
+            t[y * w + x] = mx
+        }
+        val o = FloatArray(a.size)
+        for (y in 0 until h) for (x in 0 until w) {
+            var mx = 0f
+            for (k in -r..r) { val yy = (y + k).coerceIn(0, h - 1); if (t[yy * w + x] > mx) mx = t[yy * w + x] }
+            o[y * w + x] = mx
+        }
+        return o
+    }
+
+    /**
+     * Acabamento do céu limpo (3.16), só com o que o sensor captou (nada inventado):
+     *  1) fundo de escala grande (resto de anel, manchas de cor, névoa fina) medido SEM as estrelas e tirado;
+     *     o que passa bem do fundo (nuvem clara, Via Láctea forte) fica;
+     *  2) granulado do fundo alisado; a cor de cada estrela = média da própria estrela (sem pontinho colorido);
+     *  3) contraste local suave no fundo (Via Láctea), estrelas um pouco mais cheias;
+     *  4) curva no brilho (a cor acompanha, mais suave) e preto baixado até o fundo ficar em ~15/255.
+     * Devolve o céu pronto (0..1, w*h*3). Testado no replay em 29/12 03:41, 27/12 03:28 e 26/12 04:20.
+     */
+    private fun clearSky(m: FloatArray, w: Int, h: Int, sk: Sky): FloatArray? {
+        val n = w * h
+        val samp = ArrayList<Int>()
+        run { var q = 0; while (q < n) { if (sk.weight(q % w, q / w) > 0.5f) samp += q; q += 7 } }
+        if (samp.size < 100) return null
+        val bg = FloatArray(3) { c -> val s = FloatArray(samp.size) { m[samp[it] * 3 + c] }; s.sort(); s[s.size / 2] }
+        val x = FloatArray(n * 3) { m[it] - bg[it % 3] }
+        val yv = FloatArray(n) { (x[it * 3] + x[it * 3 + 1] + x[it * 3 + 2]) / 3f }
+        val sig = run {
+            val s = FloatArray(samp.size) { yv[samp[it]] }; s.sort(); val md = s[s.size / 2]
+            val d = FloatArray(samp.size) { abs(yv[samp[it]] - md) }; d.sort(); max(1e-7f, d[d.size / 2] * 1.4826f)
+        }
+        // estrelas: o que sobe acima do fundo local
+        val tmp = yv.copyOf(); gauss3(tmp, w, h, 5)
+        for (p in 0 until n) tmp[p] = yv[p] - tmp[p]          // tmp = alta frequência
+        val star = FloatArray(n) { if (tmp[it] > 4f * sig) 1f else 0f }
+        val bright = FloatArray(n) { if (tmp[it] > 40f * sig) 1f else 0f }
+        val starW = dilateBox(star, w, h, 2).also { gauss3(it, w, h, 1); for (p in 0 until n) it[p] = it[p].coerceIn(0f, 1f) }
+        val excl = dilateBox(star, w, h, 3)
+        boxBlur(bright, w, h, 20)
+        for (p in 0 until n) if (bright[p] > 1e-4f) excl[p] = 1f
+        // 1) fundo de escala grande a 1/8, sem estrelas (média com peso)
+        val f = 8; val lw = w / f; val lh = h / f; val ln = lw * lh
+        val ws = FloatArray(ln); val xs = Array(3) { FloatArray(ln) }
+        for (y in 0 until lh * f) for (xx in 0 until lw * f) {
+            val p = y * w + xx
+            val wt = (1f - excl[p]) * (if (sk.weight(xx, y) > 0.5f) 1f else 0f)
+            if (wt <= 0f) continue
+            val c = (y / f) * lw + xx / f
+            ws[c] += wt; for (k in 0..2) xs[k][c] += x[p * 3 + k] * wt
+        }
+        val wsB = ws.copyOf(); gauss3(wsB, lw, lh, 3)
+        for (k in 0..2) { gauss3(xs[k], lw, lh, 3); for (c in 0 until ln) xs[k][c] = if (wsB[c] > 1e-6f) xs[k][c] / wsB[c] else 0f }
+        val ref = FloatArray(3) { k ->
+            val v = (0 until ln).filter { ws[it] > f * f * 0.3f }.map { xs[k][it] }.sorted()
+            if (v.isEmpty()) 0f else v[v.size / 2]
+        }
+        val cap = 3.6f * sig
+        // nuvem fina espalhada (25/12 21:09): muita estrutura grande no fundo -> não é céu limpo, fica o acabamento de sempre
+        // (céu limpo: até 10% das células passam de meio limite; com nuvem: 17% ou mais)
+        run {
+            var tot = 0; var hi = 0
+            for (c in 0 until ln) if (ws[c] > f * f * 0.3f) {
+                tot++; val dl = (xs[0][c] - ref[0] + xs[1][c] - ref[1] + xs[2][c] - ref[2]) / 3f
+                if (abs(dl) > 0.5f * cap) hi++
+            }
+            if (tot == 0 || hi > tot * CS_MAX_STRUCT) { clearInfo = " · céu com nuvem fina (${hi * 100 / max(1, tot)}%): acabamento de sempre"; return null }
+        }
+        for (y in 0 until h) for (xx in 0 until w) {
+            val wt = sk.weight(xx, y); if (wt <= 0f) continue
+            val fx = ((xx + 0.5f) / f - 0.5f).coerceIn(0f, lw - 1f); val fy = ((y + 0.5f) / f - 0.5f).coerceIn(0f, lh - 1f)
+            val x0 = fx.toInt().coerceAtMost(lw - 2); val y0 = fy.toInt().coerceAtMost(lh - 2); val tx = fx - x0; val ty = fy - y0
+            val dv = FloatArray(3) { k ->
+                val a = xs[k]
+                (a[y0 * lw + x0] * (1 - tx) + a[y0 * lw + x0 + 1] * tx) * (1 - ty) + (a[(y0 + 1) * lw + x0] * (1 - tx) + a[(y0 + 1) * lw + x0 + 1] * tx) * ty - ref[k]
+            }
+            val dl = (dv[0] + dv[1] + dv[2]) / 3f
+            val over = ((dl - cap) / cap).coerceIn(0f, 1f)
+            val dlc = kotlin.math.min(dl, cap)
+            val p = (y * w + xx) * 3
+            for (k in 0..2) x[p + k] -= (dlc + (dv[k] - dl) * (1f - over)) * wt
+        }
+        // 2) granulado: brilho alisado fora das estrelas; cor do fundo alisada; cor da estrela = média dela
+        for (p in 0 until n) yv[p] = (x[p * 3] + x[p * 3 + 1] + x[p * 3 + 2]) / 3f
+        val ys = yv.copyOf(); boxBlur(ys, w, h, 1); boxBlur(ys, w, h, 1)
+        val nw = starW.copyOf(); gauss3(nw, w, h, 1)
+        val cb = Array(3) { k ->
+            val c = FloatArray(n) { x[it * 3 + k] - yv[it] }
+            val cs = c.copyOf(); gauss3(cs, w, h, 2)
+            for (p in 0 until n) c[p] *= starW[p]
+            gauss3(c, w, h, 1)
+            FloatArray(n) { p -> val cst = if (nw[p] > 1e-4f) c[p] / nw[p] else 0f; cst * starW[p] + cs[p] * (1f - starW[p]) }
+        }
+        val yb = FloatArray(n) { yv[it] * starW[it] + ys[it] * (1f - starW[it]) }
+        // 3) contraste local (a 1/4): meio (~10 px) menos grande (~50 px), só no fundo
+        val g4 = 4; val qw = w / g4; val qh = h / g4
+        val small = FloatArray(qw * qh)
+        for (y in 0 until qh * g4) for (xx in 0 until qw * g4) small[(y / g4) * qw + xx / g4] += yb[y * w + xx] / (g4 * g4)
+        val mid = small.copyOf(); gauss3(mid, qw, qh, 2)
+        val big = small.copyOf(); gauss3(big, qw, qh, 12)
+        val out = FloatArray(n * 3)
+        for (y in 0 until h) for (xx in 0 until w) {
+            val p = y * w + xx
+            val qx = (xx / g4).coerceAtMost(qw - 1); val qy = (y / g4).coerceAtMost(qh - 1)
+            val lc = CS_LOCAL * (mid[qy * qw + qx] - big[qy * qw + qx]) * (1f - starW[p])
+            for (k in 0..2) out[p * 3 + k] = yb[p] + cb[k][p] + lc
+        }
+        // estrela mais cheia: a luz dela espalhada ~1 px (a soma fica igual)
+        for (k in 0..2) {
+            val sl = FloatArray(n) { out[it * 3 + k] * starW[it] }
+            val sp = sl.copyOf(); boxBlur(sp, w, h, 1)
+            for (p in 0 until n) out[p * 3 + k] += CS_GLOW * (sp[p] - sl[p])
+        }
+        // 4) curva no brilho e preto
+        val top = run {
+            val s = FloatArray(samp.size) { val p = samp[it] * 3; max(out[p], max(out[p + 1], out[p + 2])) }; s.sort()
+            max(1e-6f, s[((s.size - 1) * 0.9995f).toInt()])
+        }
+        val nk = asinh(CS_K)
+        val ylSamp = FloatArray(samp.size)
+        for (p in 0 until n) {
+            val i = p * 3
+            val yl0 = ((out[i] + out[i + 1] + out[i + 2]) / 3f / top + 0.02f).coerceAtLeast(1e-6f)
+            val yl = asinh(CS_K * yl0) / nk
+            for (k in 0..2) { val rat = (out[i + k] / top + 0.02f).coerceAtLeast(0f) / yl0; out[i + k] = yl * (1f + CS_SAT * (rat - 1f)) }
+        }
+        for (j in samp.indices) { val i = samp[j] * 3; ylSamp[j] = (out[i] + out[i + 1] + out[i + 2]) / 3f }
+        ylSamp.sort()
+        val ym = ylSamp[ylSamp.size / 2]
+        val b0 = ((ym - CS_BG_TARGET) / (1f - CS_BG_TARGET)).coerceAtLeast(0f)
+        val tint = floatArrayOf(0f, 0.002f, 0.010f)   // toque de azul-escuro no fundo (céu de noite)
+        for (p in 0 until n) for (k in 0..2) {
+            val i = p * 3 + k
+            out[i] = ((out[i] - b0) / (1f - b0) + tint[k] * (1f - starW[p])).coerceIn(0f, 1f)
+        }
+        return out
+    }
+
     /** Primeiro anel (de 50) que segue a forma da lente em vez da medida: 40 = 80% do raio. */
     private const val RING_CUT = 40
     private val RING_SHAPE = floatArrayOf(
