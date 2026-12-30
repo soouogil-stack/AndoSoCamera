@@ -392,6 +392,20 @@ class RawStacker(
                 }
                 else { warp = RigidWarp(t); how = "giro ${"%.2f".format(Math.toDegrees(t.theta))}°" }
                 if (t != null) { lastGood = t; lastGoodMin = minutes }
+                if (ang != null && (how.startsWith("giro rápido") || how.startsWith("giro fora"))) rateFault = ang - SKY_DEG_PER_MIN * minutes
+            }
+            // celular mexeu logo no começo (29/12 20:52): todas as medidas passam do giro do céu pela mesma sobra,
+            // porque a base ficou na posição antiga. Três seguidas assim -> recomeça com este quadro como base.
+            val rf = rateFault; rateFault = null
+            if (rf != null && minutes < 3.0 && added + rejected <= 12) earlyOff += rf else if (warp != null) earlyOff.clear()
+            if (earlyOff.size >= 3 && earlyOff.average() > 0.07 && earlyOff.max() - earlyOff.min() <= 0.03) {   // 27/12 03:28: nuvem dava +0,05° crescendo — não é mexida
+                val lost = added
+                restartFrom(all, l, lRaw, shape, sat)
+                AppLog.i("raw", "o celular mexeu no começo (medidas ${"%.2f".format(earlyOff.average())}° além do giro do céu em " +
+                    "${earlyOff.size} quadros seguidos): recomecei com este quadro como base ($lost quadros antes ficaram de fora)")
+                earlyOff.clear()
+                AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
+                return true
             }
             var predicted = false
             if (warp == null) {
@@ -431,6 +445,19 @@ class RawStacker(
         }
         AppLog.i("raw", "sub ${added + rejected}: ${sub.count} quadros · $lastInfo · ${System.currentTimeMillis() - t0} ms")
         return true
+    }
+
+    // --- recomeço quando o celular mexe no começo ---
+    private var rateFault: Double? = null
+    private val earlyOff = ArrayList<Double>()
+    private fun restartFrom(all: List<Star>, l: FloatArray, lRaw: FloatArray?, shape: Float, sat: BooleanArray) {
+        acc?.fill(0f); cnt?.fill(0); det?.fill(0); accFix?.fill(0f); fixN = 0; satCnt?.fill(0)
+        if (motionMode) motion = SkyMotion(w, h, Storage.degreesFromExif(exifOrientation))
+        lastGood = null; lastGoodMin = 0.0; lastGoodQ = null; lastGoodQMin = 0.0
+        anchorQ = null; anchorMin = 0.0; lastUsedQ = null; sphereUsed = 0
+        pendL = null; pendRaw = null; pendSat = null
+        rejected += added + 0; added = 0; cloudySubs = 0
+        setBase(all, l, lRaw, shape, sat)
     }
 
     // --- base guardada até ser confirmada (tremida) ---
@@ -950,18 +977,23 @@ class RawStacker(
         val line = sky!!
         val fix = accFix
         // céu e chão: mapa pelo movimento; se não der para decidir, a linha do horizonte automático (borda suave)
+        var finishMask: FloatArray? = null
         val mask: FloatArray? = if (motionMode && fix != null && fixN > 0) {
             val turn = (lastUsedQ ?: lastGoodQ)?.let { Math.toDegrees(2 * kotlin.math.acos(abs(it[0]).coerceAtMost(1.0))) } ?: 0.0
-            val mm = motion?.buildMask(turn)
+            val sw2 = w / 2; val sh2 = h / 2
+            val fixLum = FloatArray(sw2 * sh2) { q -> val k = ((q / sw2) * 2 * w + (q % sw2) * 2) * 3; fix[k] + fix[k + 1] + fix[k + 2] }
+            val mm = motion?.buildMask(turn, fixLum = fixLum)
+            finishMask = motion?.finishMask
             AppLog.i("raw", "céu e chão pelo movimento: " + (motion?.info ?: "-") + if (mm == null) " → usei a linha do horizonte" else "")
             mm ?: FloatArray(w * h) { line.weight(it % w, it / w) }
         } else null
         motion = null
         debug?.let { d ->
-            d("mask", mask ?: FloatArray(w * h) { line.weight(it % w, it / w) })
+            d("mask", finishMask ?: mask ?: FloatArray(w * h) { line.weight(it % w, it / w) })
             d("fix", fix ?: FloatArray(0)); d("acc", a); d("cnt", FloatArray(w * h) { n[it].toFloat() })
         }
-        val sk: Sky = if (mask != null) MaskSky(w, mask) else line
+        val sk: Sky = if (mask != null) MaskSky(w, finishMask ?: mask) else line
+        finishMask = null
         val skyPct = if (mask != null) (mask.average() * 100).toInt() else (horizonUsed * 100).toInt()
         val m = lin ?: FloatArray(w * h * 3)
         val fn = max(1, fixN).toFloat()

@@ -1,6 +1,7 @@
 package com.andoso.camera
 
 import kotlin.math.ln
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -81,7 +82,13 @@ class SkyMotion(private val w: Int, private val h: Int, private val photoDeg: In
      * Mapa céu/chão em resolução cheia (1 céu, 0 chão), ou null quando não dá para decidir
      * (poucas sub-pilhas, céu quase não girou, nenhuma estrela mostrou onde é céu).
      */
-    fun buildMask(skyTurnDeg: Double, minSubs: Int = 4): FloatArray? {
+    private var roofFix = 0
+    /** Mapa céu/chão para o ACABAMENTO (borda colada no telhado); null = igual ao devolvido por [buildMask]. */
+    var finishMask: FloatArray? = null; private set
+
+    /** [fixLum]: brilho da pilha parada em meia resolução (sw*sh), para colar a borda no telhado. */
+    fun buildMask(skyTurnDeg: Double, minSubs: Int = 4, fixLum: FloatArray? = null): FloatArray? {
+        roofFix = 0; finishMask = null
         if (subs < minSubs) { info = "poucas sub-pilhas ($subs)"; return null }
         if (skyTurnDeg < 0.3) { info = "o céu girou pouco (${"%.2f".format(skyTurnDeg)}°)"; return null }
         val nn = subs.toFloat()
@@ -237,23 +244,61 @@ class SkyMotion(private val w: Int, private val h: Int, private val photoDeg: In
         for (p in 0 until n2) if (near[p] > 0f) {
             when (ev[p].toInt()) { 1 -> m[p] = 1f; 2 -> m[p] = 0f }
         }
-        // limpa pontinhos (maioria em 5x5) e suaviza a borda (~3 px na pilha)
-        boxBlur(m, sw, sh, 2)
-        for (p in 0 until n2) m[p] = if (m[p] > 0.5f) 1f else 0f
-        boxBlur(m, sw, sh, 1); boxBlur(m, sw, sh, 1)
-        // resolução cheia (bilinear)
-        val full = FloatArray(w * h)
-        for (y in 0 until h) {
-            val gy = ((y - 0.5f) / 2f).coerceIn(0f, sh - 1.001f); val y0 = gy.toInt(); val ty = gy - y0
-            for (x in 0 until w) {
-                val gx = ((x - 0.5f) / 2f).coerceIn(0f, sw - 1.001f); val x0 = gx.toInt(); val tx = gx - x0
-                val k = y0 * sw + x0
-                full[y * w + x] = (m[k] * (1 - tx) + m[k + 1] * tx) * (1 - ty) + (m[k + sw] * (1 - tx) + m[k + sw + 1] * tx) * ty
+        val mSrc = m.copyOf()   // de onde vem a soma (giro x parada): borda folgada, sem fantasma do telhado
+        // borda colada no telhado (3.17): perto da borda, o chão de verdade começa onde o brilho da pilha PARADA
+        // muda de repente (céu liso -> telhado/parede). O contorno da pilha que segue o céu não serve aqui: o giro
+        // arrasta a beirada do telhado 15–30 px para cima (29/12 20:46: faixa clara em degrau acima das casas).
+        if (fixLum != null) run {
+            val vert = photoDeg == 0 || photoDeg == 180
+            val nLines = if (vert) sw else sh; val len = if (vert) sh else sw
+            fun idx(line: Int, t: Int): Int = when (photoDeg) {   // t = 0 no alto da foto
+                90 -> line * sw + t
+                180 -> (sh - 1 - t) * sw + line
+                270 -> line * sw + (sw - 1 - t)
+                else -> t * sw + line
             }
+            fun meanL(line: Int, t0: Int, t1: Int): Float { var a = 0f; for (t in t0..t1) a += fixLum[idx(line, t)]; return a / (t1 - t0 + 1) }
+            var fixed = 0
+            for (line in 0 until nLines) {
+                var top = -1
+                for (t in 6 until len - 6) {
+                    if (near[idx(line, t)] <= 0f) continue
+                    val up = meanL(line, t - 5, t - 2); val dn = meanL(line, t + 2, t + 5)
+                    if (abs(dn - up) > 0.12f * max(max(up, dn), 1e-6f)) { top = t; break }
+                }
+                if (top < 0) continue
+                for (t in 0 until top) {
+                    val p = idx(line, t)
+                    if (near[p] > 0f && m[p] < 0.5f) { m[p] = 1f; fixed++ }
+                }
+            }
+            roofFix = fixed
+            // a emenda suave (~3 px) cai no telhado, não no céu: o chão recua 1 px perto da borda
+            val d = m.copyOf(); boxBlur(d, sw, sh, 1)
+            for (p in 0 until n2) if (near[p] > 0f && m[p] < 0.5f && d[p] > 0.01f) m[p] = 1f
         }
+        // limpa pontinhos (maioria em 5x5), suaviza a borda (~3 px na pilha) e leva à resolução cheia (bilinear)
+        fun toFull(mm: FloatArray): FloatArray {
+            boxBlur(mm, sw, sh, 2)
+            for (p in 0 until n2) mm[p] = if (mm[p] > 0.5f) 1f else 0f
+            boxBlur(mm, sw, sh, 1); boxBlur(mm, sw, sh, 1)
+            val f = FloatArray(w * h)
+            for (y in 0 until h) {
+                val gy = ((y - 0.5f) / 2f).coerceIn(0f, sh - 1.001f); val y0 = gy.toInt(); val ty = gy - y0
+                for (x in 0 until w) {
+                    val gx = ((x - 0.5f) / 2f).coerceIn(0f, sw - 1.001f); val x0 = gx.toInt(); val tx = gx - x0
+                    val k = y0 * sw + x0
+                    f[y * w + x] = (mm[k] * (1 - tx) + mm[k + 1] * tx) * (1 - ty) + (mm[k + sw] * (1 - tx) + mm[k + sw + 1] * tx) * ty
+                }
+            }
+            return f
+        }
+        // acabamento usa a borda colada no telhado; a soma continua vindo da borda folgada
+        finishMask = if (roofFix > 0) toFull(m) else null
+        val full = toFull(mSrc)
         val skyFrac = full.average()
         val groundBlocks = grown.count { !it }
-        info = "${(skyFrac * 100).toInt()}% céu · $groundBlocks blocos de chão" + (if (dropped > 0) " ($dropped soltos viraram céu)" else "") + (if (clouds > 0) " · $clouds nuvem(ns) parada(s) devolvida(s) ao céu" else "")
+        info = "${(skyFrac * 100).toInt()}% céu · $groundBlocks blocos de chão" + (if (dropped > 0) " ($dropped soltos viraram céu)" else "") + (if (clouds > 0) " · $clouds nuvem(ns) parada(s) devolvida(s) ao céu" else "") + (if (roofFix > 0) " · borda colada no telhado (${roofFix * 4 / 1000} mil px)" else "")
         return full
     }
 

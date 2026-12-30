@@ -186,7 +186,7 @@ object SkyFinish {
             }
         }
         val info = "fundo ${"%.4f".format(bgMean)} · ruído ${"%.4f".format(sigma)} · curva k=${"%.0f".format(kS)} · céu $skyPct%" +
-            (if (gn > 200) " · chão k=${"%.0f".format(kG)}" else "") + " · anéis $ringInfo" + (if (ySky != null) " · céu limpo (acabamento novo)" else clearInfo)
+            (if (gn > 200) " · chão k=${"%.0f".format(kG)}" else "") + " · anéis $ringInfo" + (if (ySky != null) " · céu limpo (acabamento novo, estrutura ${"%.1f".format(structPct)}%)" else clearInfo)
         val px = IntArray(n)
         // só converte para 8 bits com pontilhado (o realce já foi feito acima)
         Finishing.finish(out, w, h, sk, false, false, px)
@@ -326,11 +326,12 @@ object SkyFinish {
     /** Céu limpo: acabamento novo (3.16). Ligado pelo empilhador quando ≥ 70% das sub-pilhas tiveram estrelas medidas. */
     private const val CS_BG_TARGET = 0.06f    // fundo final ~15/255 (o GPT de referência deixou 11: escuro demais, apaga a Via Láctea fraca)
     private const val CS_K = 8f               // força da curva (no brilho)
-    private const val CS_SAT = 0.5f           // cor das estrelas: metade da que a curva daria (o ruído exagera a cor das fracas)
+    private const val CS_SAT = 0.35f          // cor das estrelas: 35% da que a curva daria (o ruído exagera a cor das fracas; 0,5 ainda deixava estrelinhas vermelhas e azuis — 29/12)
     private const val CS_LOCAL = 0.25f        // contraste local (Via Láctea), só no fundo
     private const val CS_GLOW = 0.6f
-    private const val CS_MAX_STRUCT = 0.12f  // parte do fundo com estrutura grande acima da qual o céu não é tratado como limpo
-    private var clearInfo = ""          // estrela um pouco mais cheia (a própria luz espalhada ~1 px, soma igual)
+    private const val CS_MAX_STRUCT = 0.113f // parte do fundo com estrutura grande acima da qual o céu não é tratado como limpo (limpos: até 10,7%; nuvem fina de 29/12 20:52: 11,9%; 25/12 21:09: 15,5%)
+    private var clearInfo = ""
+    private var structPct = 0f          // estrela um pouco mais cheia (a própria luz espalhada ~1 px, soma igual)
 
     private fun gauss3(a: FloatArray, w: Int, h: Int, r: Int) { repeat(3) { boxBlur(a, w, h, r) } }
 
@@ -406,7 +407,8 @@ object SkyFinish {
                 tot++; val dl = (xs[0][c] - ref[0] + xs[1][c] - ref[1] + xs[2][c] - ref[2]) / 3f
                 if (abs(dl) > 0.5f * cap) hi++
             }
-            if (tot == 0 || hi > tot * CS_MAX_STRUCT) { clearInfo = " · céu com nuvem fina (${hi * 100 / max(1, tot)}%): acabamento de sempre"; return null }
+            structPct = hi * 100f / max(1, tot)
+            if (tot == 0 || hi > tot * CS_MAX_STRUCT) { clearInfo = " · céu com nuvem fina (${"%.1f".format(structPct)}%): acabamento de sempre"; return null }
         }
         for (y in 0 until h) for (xx in 0 until w) {
             val wt = sk.weight(xx, y); if (wt <= 0f) continue
@@ -421,6 +423,43 @@ object SkyFinish {
             val dlc = kotlin.math.min(dl, cap)
             val p = (y * w + xx) * 3
             for (k in 0..2) x[p + k] -= (dlc + (dv[k] - dl) * (1f - over)) * wt
+        }
+        // 1c) anel fino que sobra (29/12 20:57: círculo escuro em ~60% do raio, fino demais para o passo 1 e
+        //     escondido pelo fundo cinza de antes): perfil por raio em 200 faixas, sem estrelas, tirado por canal
+        run {
+            val nbR = 200
+            val cx = w / 2f; val cy = h / 2f; val rMax = kotlin.math.sqrt(cx * cx + cy * cy)
+            val lists = Array(nbR * 3) { ArrayList<Float>() }
+            var yy = 0
+            while (yy < h) {
+                var xx = (yy / 2) % 2
+                while (xx < w) {
+                    val p = yy * w + xx
+                    if (excl[p] < 0.5f && sk.weight(xx, yy) > 0.9f) {
+                        val dx = xx + 0.5f - cx; val dy = yy + 0.5f - cy
+                        val b = (kotlin.math.sqrt(dx * dx + dy * dy) / rMax * nbR).toInt().coerceAtMost(nbR - 1)
+                        for (k in 0..2) lists[b * 3 + k] += x[p * 3 + k]
+                    }
+                    xx += 2
+                }
+                yy += 2
+            }
+            val prof = Array(3) { FloatArray(nbR) { Float.NaN } }
+            for (b in 0 until nbR) for (k in 0..2) { val l = lists[b * 3 + k]; if (l.size >= 60) { l.sort(); prof[k][b] = l[l.size / 2] } }
+            for (k in 0..2) {
+                val v = prof[k].filter { !it.isNaN() }.sorted(); if (v.isEmpty()) continue
+                val md = v[v.size / 2]
+                // faixa sem dado fica sem correção; suaviza 3 faixas
+                val raw = FloatArray(nbR) { if (prof[k][it].isNaN()) 0f else prof[k][it] - md }
+                val sm = FloatArray(nbR) { b -> var a = 0f; var c = 0; for (d in -1..1) { val bb = b + d; if (bb in 0 until nbR) { a += raw[bb]; c++ } }; a / c }
+                for (y2 in 0 until h) for (x2 in 0 until w) {
+                    val wt = sk.weight(x2, y2); if (wt <= 0f) continue
+                    val dx = x2 + 0.5f - cx; val dy = y2 + 0.5f - cy
+                    val fb = kotlin.math.sqrt(dx * dx + dy * dy) / rMax * nbR - 0.5f
+                    val b0 = fb.toInt().coerceIn(0, nbR - 2); val t = (fb - b0).coerceIn(0f, 1f)
+                    x[(y2 * w + x2) * 3 + k] -= (sm[b0] * (1 - t) + sm[b0 + 1] * t) * wt
+                }
+            }
         }
         // 2) granulado: brilho alisado fora das estrelas; cor do fundo alisada; cor da estrela = média dela
         for (p in 0 until n) yv[p] = (x[p * 3] + x[p * 3 + 1] + x[p * 3 + 2]) / 3f
