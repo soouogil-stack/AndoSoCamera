@@ -382,7 +382,7 @@ class DarkFrame(val w: Int, val h: Int, val data: ByteArray) {
  * o chão da cidade tem luzes, prédios escuros contra o céu e muita variação. 1 = foto toda de céu.
  */
 object HorizonAuto {
-    fun detect(w: Int, h: Int, exif: Int, lum: (Int, Int) -> Float): Float {
+    fun detect(w: Int, h: Int, exif: Int, forStars: Boolean = false, lum: (Int, Int) -> Float): Float {
         val deg = Storage.degreesFromExif(exif)
         val n = 48; val across = 96
         val med = FloatArray(n); val vary = FloatArray(n); val lights = FloatArray(n)
@@ -435,10 +435,35 @@ object HorizonAuto {
             for (b in top until n - 1) if (g(b) && g(b + 1)) return b
             return n
         }
+        fun thirdBottom(t: Int): Int {
+            val a0 = t * across / 3; val a1 = (t + 1) * across / 3
+            val buf = ArrayList<Float>()
+            fun g(b: Int): Boolean {
+                buf.clear()
+                for (sub in 0..2) for (a in a0 until a1) buf += allVals[b][sub * across + a]
+                val so = buf.sorted(); val m = so[so.size / 2]
+                val tv = buf.sumOf { kotlin.math.abs(it - m).toDouble() }.toFloat() / buf.size / (m + 1e-4f)
+                val tl = buf.count { it > m * 3f + 0.02f }.toFloat() / buf.size
+                return m < refMed * 0.55f || tv > refVary * 3f + 0.05f || tl > 0.04f
+            }
+            var b = n - 1
+            if (!g(b) && !g(b - 1)) return n
+            while (b - 1 >= top && (g(b - 1) || (b - 2 >= top && g(b - 2)))) b--
+            return b
+        }
         for (b in top until n - 1) {
             if (ground(b) && ground(b + 1)) {
                 val starts = (0..2).map { thirdStart(it) }
                 if (starts.max() - starts.min() > 3) {
+                    if (forStars) {
+                        // chão é o que encosta embaixo: de baixo para cima em cada terço, até o céu aparecer
+                        // (Lua ou clarão no alto não é chão); estrelas só acima do chão mais alto, com folga
+                        val bottomUp = (0..2).map { t -> thirdBottom(t) }
+                        val f = ((bottomUp.min() - 3f) / n).coerceIn(0.3f, 1f)
+                        // 31/12 03:26: a foto toda como céu fez o app procurar estrelas nas luzes da cidade (riscos, 12 mil "pixels quentes")
+                        AppLog.i("astro", "horizonte automático: borda inclinada, chão encostado embaixo em ${bottomUp.joinToString { "${it * 100 / n}%" }}; estrelas só acima de ${(f * 100).toInt()}%")
+                        return f
+                    }
                     AppLog.i("astro", "horizonte automático: borda inclinada (${starts.joinToString { "${it * 100 / n}%" }}), foto toda de céu")
                     return 1f
                 }

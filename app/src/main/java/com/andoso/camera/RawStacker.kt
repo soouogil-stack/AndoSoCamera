@@ -312,7 +312,7 @@ class RawStacker(
         applyLensCurve(l)
         for (p in 0 until w * h) if (sat[p]) { val k = p * 3; val mx = max(l[k], max(l[k + 1], l[k + 2])); l[k] = mx; l[k + 1] = mx; l[k + 2] = mx }
         if (sky == null) {
-            horizonUsed = if (horizon < 0f) HorizonAuto.detect(w, h, exifOrientation) { x, y -> lum(l, (y * w + x) * 3) * 8f } else horizon
+            horizonUsed = if (horizon < 0f) HorizonAuto.detect(w, h, exifOrientation, forStars = true) { x, y -> lum(l, (y * w + x) * 3) * 8f } else horizon
             sky = SkyRegion(w, h, exifOrientation, horizonUsed)
         }
         // o chão (soma parada) fica com os pixels originais: consertar "pixel quente" ali só apagava luzes da cidade
